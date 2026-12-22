@@ -46,7 +46,11 @@ reports only what comes after.
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 import hashlib
 import html
 import json
@@ -153,6 +157,34 @@ def who(node: Json) -> tuple[str, bool]:
     return author.get("login") or "ghost", author.get("__typename") == "Bot"
 
 
+def connector_progress(login: str, is_bot: bool, body: str) -> bool:
+    """Ignore only structured, finding-free acknowledgements. Keep the ID for its eventual result."""
+    if not is_bot or login.lower().removesuffix("[bot]") != "chatgpt-codex-connector":
+        return False
+    header = body[:2000]
+    match = re.match(r"<!-- codex-pull-request-review-summary -->\s*<!-- codex-review-state:v1 ([^\r\n]+?) -->", header)
+    if not match or "<summary><strong>Codex Review Summary</strong>: 🔄 Running</summary>" not in header:
+        return False
+    try:
+        state = json.loads(match[1])
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(state, dict):
+        return False
+
+    def quiet(review):
+        return (isinstance(review, dict) and review.get("status") == "running"
+                and not set(review) - {"status", "commit_sha", "has_any_findings", "has_unresolved_findings"}
+                and all(k in review and (review[k] is None or review[k] is False)
+                        for k in ("has_any_findings", "has_unresolved_findings")))
+
+    if set(state) - {"code_review", "security_review"}:
+        return False
+    security = state.get("security_review")
+    inactive = dict.fromkeys(("commit_sha", "status", "has_any_findings", "has_unresolved_findings"))
+    return quiet(state.get("code_review")) and (security is None or security == inactive or quiet(security))
+
+
 def plain(body: str) -> str:
     body = re.sub(r"<!--.*?-->", " ", body or "", flags=re.DOTALL)
     return html.unescape(re.sub(r"<[^>]+>", " ", body))
@@ -209,8 +241,13 @@ def lock(repo: str, pr: int) -> Any:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     handle = open(STATE_DIR / f"{repo.replace('/', '__')}__{pr}.lock", "a+")
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        if fcntl:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            # Windows locks are mandatory: lock a byte far past the pid so it stays readable.
+            handle.seek(1 << 30)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except (BlockingIOError, PermissionError):
         handle.seek(0)
         pid = handle.read().strip() or "unknown"
         fail(
@@ -391,7 +428,12 @@ class Watcher:
             login, is_bot = who(comment)
             if login in mine or bot_name(login) or (is_bot and any(b in login for b in STATUS_BOTS)):
                 continue
-            self.emit(f"c:{comment['id']}", f"comment from {login}: {snippet(comment['body'])} {comment['url']}")
+            if connector_progress(login, is_bot, comment["body"]):
+                continue
+            revision = ""
+            if is_bot and login.lower().removesuffix("[bot]") == "chatgpt-codex-connector":
+                revision = ":" + hashlib.sha256(comment["body"].encode()).hexdigest()[:16]
+            self.emit(f"c:{comment['id']}{revision}", f"comment from {login}: {snippet(comment['body'])} {comment['url']}")
         for review in reviews:
             login, is_bot = who(review)
             if login in mine or is_bot:
