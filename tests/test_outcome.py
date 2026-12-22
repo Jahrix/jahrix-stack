@@ -44,6 +44,23 @@ class Outcome(unittest.TestCase):
         self.assertIn('intent-first', fire(history+'Fix the clipped mobile departures page'))
         self.assertIn('intent-first', fire('Fix the login crash.\nUser message:\nis shown twice'))
 
+    def test_hook_stays_silent_for_questions_and_notices(self):
+        def fire(prompt):
+            return subprocess.run([sys.executable, '-I', str(SCRIPTS/'hook.py')], env=self.env, text=True,
+                capture_output=True, check=True, input=json.dumps(dict(
+                    hook_event_name='UserPromptSubmit', session_id='s', cwd=str(self.repo), prompt=prompt))).stdout
+        quiet = ['Did you fix the bug?', 'Does the build fail on CI?', 'Is the auth change still broken?',
+                 'Should we refactor the server?', 'Which change broke auth?', 'Can you explain how to add a button?',
+                 'tell me why the build fails', 'where do we add the session token?', "what's broken",
+                 "Don't edit anything. Would we need to change the auth?",
+                 'investigate why login fails, read only',
+                 'Please do not change anything; check whether the server migration is broken',
+                 '<task-notification>the auth fix failed</task-notification>']
+        work = ['Can you fix the broken login page?', 'Why does login crash? Fix the auth bug.',
+                'The mobile page is still clipped.', 'please refactor the server auth']
+        self.assertEqual([p for p in quiet if fire(p)], [])
+        self.assertEqual([p for p in work if not fire(p)], [])
+
     def git(self,*args):
         return subprocess.check_output(['git',*args],cwd=self.repo,env=self.env)
 

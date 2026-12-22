@@ -10,6 +10,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from outcome import digest, route
 
 
+READ_ONLY = re.compile(r"(?i)\b(read[- ]only|plan only|(do not|don'?t) (edit|change|modify|touch))\b")
+POLITE = re.compile(r'(?i)^\W*(?:(?:can|could|would|will) you\s+|please\s+)+')
+ASKING = re.compile(r'(?i)^\W*(why|what|how|where|when|which|who|did|does|do|is|are|was|were|has|have|should|'
+                    r'can|could|would|will|explain|tell me|show me)\b')
+CHANGE = re.compile(r'(?i)\b(fix|repair|implement|change|add|build|remove|replace|refactor|create|improve|redesign|'
+                    r'migrate|update|make|broken|fails?|crashes?|still|wrong|clipped|disappears?|overflows?|'
+                    r'disconnects?|missing)\b')
+
+
+def asks_for_change(prompt):
+    # Host notices start with a tag. A question is not a request, unless it is "can you fix ...?".
+    if prompt.lstrip().startswith('<') or READ_ONLY.search(prompt):
+        return False
+    for sentence in re.split(r'(?<=[.?!])\s+|\n+', prompt):
+        polite = POLITE.match(sentence)
+        rest = sentence[polite.end():] if polite else sentence
+        if ASKING.match(rest) or (not polite and rest.rstrip().endswith('?')):
+            continue
+        if CHANGE.search(rest):
+            return True
+    return False
+
+
 def handle(event):
     kind = event.get('hook_event_name')
     if event.get('agent_id') or not event.get('session_id'):
@@ -21,9 +44,7 @@ def handle(event):
         if prompt.startswith(('Context handoff', 'Provider context handoff')):
             # T3 prepends old turns when a thread changes provider; only the new message is a request.
             prompt = prompt.rsplit('\nUser message:\n', 1)[-1]
-        if re.match(r'(?i)^\s*(why|explain|what|how|read[- ]only|plan only|do not edit)\b',prompt):
-            return
-        if not re.search(r'\b(fix|repair|implement|change|add|build|remove|replace|refactor|create|improve|redesign|migrate|update|make|broken|fails?|crashes?|still|wrong|clipped|disappears?|overflows?|disconnects?|missing)\b', prompt, re.I):
+        if not asks_for_change(prompt):
             return
         plan = route(prompt)
         if plan['depth']=='focused' and not plan['visible'] and not plan['reproduce']:
@@ -47,7 +68,7 @@ def handle(event):
         if not db.exists():
             return
         result = subprocess.run([sys.executable,'-I',str(script),'--task',key,'gate'],
-                                cwd=cwd, capture_output=True, timeout=15)
+                                cwd=cwd, capture_output=True, timeout=6)
         if result.returncode:
             print('Jahrixstack could not read verification evidence. Check status.',file=sys.stderr)
         elif result.stdout:
