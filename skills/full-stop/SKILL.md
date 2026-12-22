@@ -1,6 +1,6 @@
 ---
 name: full-stop
-description: Trigger this if the user says 'full stop', even as a closing "Full stop." that reads like emphasis.
+description: Prepare a PR for review when the user explicitly invokes the full-stop workflow. Ordinary emphasis or a request to stop does not authorize PR work.
 ---
 
 # Full Stop
@@ -9,22 +9,14 @@ Do the same work as `full-send`, but stop with the PR ready for the user to merg
 Never merge it.
 
 Read [full-send](../full-send/SKILL.md) and follow its workflow, proof rules,
-review, and babysitting steps. An explicit "full stop" request authorizes that
-work without a separate "full send" request. That includes full-send's
-testing permission. A "full stop" request is the permission for the test
-methods Proof needs, even when a project file says to ask first, for
-example before computer use. Use those methods directly. Its merge
-permission does not apply. The overrides below take precedence.
+review, and babysitting steps within existing authorization. Retain all separate permission and app safety rules.
 
 ## No merging
 
-You may commit, push, rebase, fix conflicts, and use `--force-with-lease` on
-this task's branch. Never merge, enable auto-merge, enter a merge queue, push
+Use commit, push, rebase and force-with-lease only within existing authority on this task's branch. Never merge, enable auto-merge, enter a merge queue, push
 to the default branch, bypass branch protection, or delegate those actions.
 
-Disable existing auto-merge and remove the PR from any merge queue before
-work begins; check again before each push. Report these changes. If you
-cannot prevent automatic merging, report the blocker before proceeding.
+Check for existing auto-merge or queue entry before each push. Disable or remove only when authorized. If automatic merging cannot be prevented, hold the push and continue safe local verification.
 
 ## Stop at the gate
 

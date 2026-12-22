@@ -5,6 +5,8 @@ description: Trigger this if the user says 'full send'.
 
 # Full Send
 
+All actions below require the existing authority for that action. Resolve permission gaps separately and continue other safe work.
+
 If the user triggered this, it's because they are not watching this thread, and
 they want you to complete the work end-to-end autonomously. Your updates and
 your final message go unread until long after you stop. You own the work from
@@ -13,32 +15,11 @@ its current state to a merged PR.
 If the user did not explicitly request "full send" in some clear way, do not
 assume full autonomy. If they did, everything below applies.
 
-The user grants you permission to:
+For an explicit full-send request within the existing permission rules:
 
 - Merge the PR once the merge gate passes.
 - Force-push the PR's own branch with `--force-with-lease` after a rebase.
-- Use the test methods that Proof needs, without asking first.
-
-## Testing permission
-
-A "full send" request is the permission. If a project file or other
-instruction says to ask before a test method, or to leave testing to the
-user, this request replaces that rule for this task.
-
-That includes ask-first rules for computer use, browser automation,
-simulators and devices, running the app or a dev server, screenshots, and
-visual checks. Use the method that gives direct proof. List it in the
-report.
-
-Rules about how to test still apply. Follow rules that name the correct
-command, fixture, or check. This permission only removes the ask-first or
-leave-it-to-the-user step. If a preferred method cannot prove the change,
-use a gated method under this permission.
-
-It covers only the tests needed for this task. It does not add permission
-for the steps under "Asking the user", such as production changes or data
-deletion. It also does not bypass a harness or system approval prompt if
-one appears.
+- Run authorized tests directly. Preserve separate permission requirements for apps, devices, data, credentials and external actions. Use an isolated fixture when a live check is unavailable and clearly state its limits.
 
 ## Steps
 
@@ -46,7 +27,7 @@ one appears.
    smallest change that works. Fix the case that happened, not every case
    that could. If you are on the default branch, create a branch first.
 2. **Prove it.** Get proof for every change you made. See "Proof".
-3. **Get feedback.** Use the `duo-loop` skill (Grok 4.7 + Claude) to verify changes.
+3. **Get feedback.** Use [duo-loop](../duo-loop/SKILL.md) for authorized fresh review. Retain every existing verify-pr and merge gate.
 4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
    branch first. Add one short line to the description that says how you proved
    the change.
@@ -56,11 +37,7 @@ one appears.
 7. **Report** in your final message: the PR link, the merge commit, your proof,
    and each decision you made for the user.
 
-Stay active from step 1 to step 7. If you end your turn while checks or bots are
-pending, the work stops, because nobody will prompt you again. Wait with the
-watcher from `babysit-pr`, so something wakes you when the PR changes. In T3
-Code that is `watch_pull_request`. If you stop before the merge, call
-`unwatch_pull_request` first.
+Continue until complete or concretely blocked. For pending checks, use the single watcher in `babysit-pr`. In T3 Code call `watch_pull_request` and end the turn. Keep the watch while waiting and unwatch only on actual handback.
 
 ## Proof
 
@@ -76,8 +53,7 @@ reproduction, a screenshot. Use the most direct proof the change allows:
   tests do not prove that the user experience works. Attach screenshots to the
   PR when they help and you have a way to upload them.
 
-When you cannot find a way to prove a change, you do not have full confidence.
-Ask the user.
+If direct proof is unavailable, exhaust safe alternatives, preserve the gap and continue independent work.
 
 ## Merge gate
 
@@ -94,8 +70,7 @@ Full confidence means all of these are true on the latest commit:
 Merge with the method the repo uses. Check the allowed methods and recent merged
 PRs. If the repo uses a merge queue or auto-merge, stay until GitHub reports the
 PR as merged. Merge through branch protection as configured. Never use `--admin`
-or other bypasses. You can ignore automated reviews that request "needs human
-review" if you have high confidence in your changes.
+or other bypasses. Respect requested human review and existing authorization gates.
 
 ## Asking the user
 
@@ -107,7 +82,7 @@ the PR link, what blocks you, and the options with your recommendation first.
 
 Ask only when you cannot continue alone:
 
-- You cannot prove the change.
+- Required evidence depends on information or authorization only the user can provide.
 - The merge gate cannot pass, and you cannot fix that yourself.
 - The next step is outside the grant above: deleting data, touching production,
   changing things outside the repo, closing a PR, or force-pushing any other
