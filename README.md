@@ -7,6 +7,7 @@ An adaptation of [Theo Browne’s tstack](https://github.com/t3dotgg/tstack). Th
 | Scope | Reuse project instructions and focused checks. Time alone never warrants approval. Expensive or consequential actions retain their gates. |
 | Verification | Bind evidence to HEAD, index and dirty file contents. Screenshots require actual inspection. An interruption invalidates a check in progress. |
 | Review | [duo-loop](skills/duo-loop/SKILL.md) defines one fresh review protocol. Council requests wider coverage explicitly. Provider and effort depend on allowed capabilities and comparable results. No agent launch by these scripts. |
+| Portfolio runs | [megacook](skills/megacook/SKILL.md) covers discovery and implementation across many repositories and providers, only on request. Its scripts read Git state, plan admission from supplied quota and load readings, and time checks. They launch no agents. |
 | Delivery | Full-send and full-stop retain separate merge authority. File-pr, takeover, modernize and leaving-pr-comments retain their existing roles. Babysit-pr uses T3’s native watch or the existing standalone watcher. |
 | Recovery | Local SQLite state under the user profile. Handoffs verify a shared revision and file contents and carry no pass or permission. Session and usage-limit recovery remain host features. |
 
