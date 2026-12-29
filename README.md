@@ -21,7 +21,7 @@ An adaptation of [Theo Browne’s tstack](https://github.com/t3dotgg/tstack). Th
 
 ## Verification and model trials
 
-Python 3.10+, Git. Run `python3 -m unittest discover -s tests`. Set `JAH_VISUAL_TEST=1` with Node, Playwright and its Chromium headless shell installed to include actual rendering. The static renderer disables page scripts and network loads. Use native project tests and screenshots for dynamic apps.
+Python 3.10+, Git. Run `python3 -m unittest discover -s tests` and `python3 -m unittest discover -s skills/babysit-pr/tests`. Set `JAH_VISUAL_TEST=1` with Node, Playwright and its Chromium headless shell installed to include actual rendering. The static renderer disables page scripts and network loads. Use native project tests and screenshots for dynamic apps.
 
 `tools/bench.py start CASE PROVIDER MODEL EFFORT` makes a disposable task (runtime, seats or watch). Give a permitted model only the work directory and its request. `score RUN --interventions N --tests RUN/work/test.py --evidence FILE` runs held-out behavior checks and the candidate regression against the original and result. Optional measured `--tokens` and `--tool-calls` stay unknown when absent. Use an isolated, authorized test environment and inspect candidate code before scoring. This executes Python, without a security sandbox. Evidence presence is measured separately from its quality. `tools/compare.py` groups score files by case, scorer version, provider, model and effort. Keep runtime environment and budgets fixed. Never promote a model on synthetic fixture runs alone.
 
