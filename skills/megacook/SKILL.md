@@ -32,7 +32,8 @@ Keep the queue as `{"jobs": [...], "active": [...]}` and run `python scripts/pla
 - `active`: the same fields for running work. Add `pending: true` until a new load sample includes it.
 - `snapshot`: `observed`, `free`, `pressure` and `providers`. Every `observed` is Unix seconds.
   - `free` from T3's machine reading: `cpu` is cpuCount × (1 − cpuUsedPercent / 100), `ram` is memoryAvailableGb, `disk` is diskFreeGb. Leave out `vram` when unknown, and only jobs that need it wait.
-  - `pressure` is T3's own object. `none` is normal, `elevated` halves headroom, anything else holds work.
+  - Pass T3's `pressure` object unchanged. Elevated memory, GPU or I/O pressure halves the corresponding RAM, VRAM or disk budget. An unfamiliar elevated signal halves all budgets. Severe or unrecognized levels hold work.
+  - Deduct pending jobs before admitting another worker. A pending job that exceeds the CPU, RAM or disk budget holds new work even when it requests zero of that resource. A VRAM shortage holds only GPU jobs.
   - `providers` is an object keyed by T3 provider id. Each has `account`, `model`, `subscription: true`, `paid_fallback: false`, `available: true`, `observed` and `remaining`, the percent left in every quota window, at least two. The id, account and model must match the routes table in `scripts/plan.py` or your routes file.
 
 When a job moves from building to review, replace it instead of adding a second one.

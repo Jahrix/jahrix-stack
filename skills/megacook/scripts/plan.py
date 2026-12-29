@@ -14,6 +14,15 @@ ROUTES = {
 ROUTE_FIELDS = ('provider', 'account', 'model')
 ROUTES_FILE = Path('.config/jahrix-stack/megacook-routes.json')
 RESERVE = dict(cpu=1, ram=1.5, vram=0.75, disk=5)  # cores and GB
+PRESSURE_RESOURCE = {
+    'cpu': 'cpu',
+    'ram': 'ram',
+    'memory': 'ram',
+    'vram': 'vram',
+    'gpu': 'vram',
+    'disk': 'disk',
+    'io': 'disk',
+}
 MAX_AGE = 600
 
 
@@ -175,6 +184,16 @@ def allocate(jobs, state, active, now=None, routes=None):
     raw_free = state.get('free')
     pressure_ok = (isinstance(raw_pressure, dict)
                    and all(type(v) is str and v in ('none', 'elevated') for v in raw_pressure.values()))
+    elevated_resources = set()
+    elevated_all = False
+    if pressure_ok:
+        for pk, pv in raw_pressure.items():
+            if pv == 'elevated':
+                target = PRESSURE_RESOURCE.get(pk)
+                if target is None:
+                    elevated_all = True
+                else:
+                    elevated_resources.add(target)
     machine_blocked = not pressure_ok or not isinstance(raw_free, dict)
     free = {}
     for k, keep in RESERVE.items():
@@ -189,10 +208,7 @@ def allocate(jobs, state, active, now=None, routes=None):
             machine_blocked = machine_blocked or k != 'vram'
             free[k] = 0
             continue
-        elevated = pressure_ok and (
-            raw_pressure.get(k) == 'elevated'
-            or (k == 'ram' and raw_pressure.get('memory') == 'elevated')
-        )
+        elevated = elevated_all or k in elevated_resources
         free[k] = (value - keep) * (0.5 if elevated else 1)
     busy = {key(j) for j in active}
     owned = {co for j in active if (co := norm_checkout(j.get('checkout'))) is not None}
@@ -200,9 +216,12 @@ def allocate(jobs, state, active, now=None, routes=None):
     for j in active:
         if j.get('pending'):
             for k in RESERVE:
-                if not number(j[k]) or j[k] < 0:
+                need = j.get(k)
+                if not number(need) or need < 0:
                     raise ValueError('invalid pending reservation')
-                free[k] -= j[k]
+                free[k] -= need
+                if k != 'vram' and free[k] < 0:
+                    machine_blocked = True
     ready, held = [], []
     for j in merge(jobs):
         role = j['role']

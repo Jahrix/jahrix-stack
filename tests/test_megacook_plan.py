@@ -277,3 +277,50 @@ class Schedule(unittest.TestCase):
                                              capture_output=True, text=True, env=env)
                     self.assertNotEqual(bad_cli.returncode, 0)
                     self.assertTrue(bad_cli.stderr.strip())
+
+    def test_elevated_pressure_aliases_and_system_keys_halve_headroom(self):
+        ctx = copy.deepcopy(self.snapshot)
+        ctx['free']['disk'] = 15  # 10 over 5 reserve -> 5 when elevated
+        ctx['pressure'] = {'io': 'elevated'}
+        res = allocate([job('big-io', disk=6), job('small-io', disk=5)], ctx, [], now=NOW)
+        self.assertEqual([j['issue'] for j in res['ready']], ['small-io'])
+        self.assertEqual([(j['issue'], j['reason']) for j in res['held']], [('big-io', 'machine headroom')])
+
+        ctx = copy.deepcopy(self.snapshot)
+        ctx['free']['vram'] = 4.75  # 4 over 0.75 reserve -> 2 when elevated
+        ctx['pressure'] = {'gpu': 'elevated'}
+        res = allocate([job('big-gpu', vram=3), job('small-gpu', vram=2)], ctx, [], now=NOW)
+        self.assertEqual([j['issue'] for j in res['ready']], ['small-gpu'])
+        self.assertEqual([(j['issue'], j['reason']) for j in res['held']], [('big-gpu', 'machine headroom')])
+
+        for key in ('overall', 'thermal'):
+            with self.subTest(pressure_key=key):
+                ctx = copy.deepcopy(self.snapshot)
+                ctx['free'].update(cpu=5, ram=5.5, disk=15)
+                ctx['pressure'] = {key: 'elevated'}
+                res = allocate([job('big-ram', ram=3), job('big-cpu', cpu=3),
+                                job('fits', cpu=2, ram=2, disk=5)], ctx, [], now=NOW)
+                self.assertEqual([j['issue'] for j in res['ready']], ['fits'])
+                self.assertEqual({(j['issue'], j['reason']) for j in res['held']},
+                                 {('big-ram', 'machine headroom'), ('big-cpu', 'machine headroom')})
+
+    def test_pending_non_vram_reserve_breach_blocks_zero_need_and_validates_keys(self):
+        ctx = copy.deepcopy(self.snapshot)
+        ctx['free']['disk'] = 6  # 1 over 5 reserve; pending disk=2 pushes projected free below reserve
+        pending_disk = job('clone', 'implementation', checkout='wt1', isolated=True, disk=2, pending=True)
+        res = allocate([job('zero-disk', disk=0)], ctx, [pending_disk], now=NOW)
+        self.assertFalse(res['ready'])
+        self.assertEqual([(j['issue'], j['reason']) for j in res['held']], [('zero-disk', 'machine headroom')])
+
+        # Pending VRAM overcommit still must not hold CPU-only work.
+        ctx = copy.deepcopy(self.snapshot)
+        ctx['free']['vram'] = 1.75
+        pending_gpu = job('render', vram=2, pending=True)
+        res = allocate([job('gpu', vram=0.5), job('cpu-only', vram=0)], ctx, [pending_gpu], now=NOW)
+        self.assertEqual([j['issue'] for j in res['ready']], ['cpu-only'])
+        self.assertEqual([(j['issue'], j['reason']) for j in res['held']], [('gpu', 'machine headroom')])
+
+        missing_disk = job('incomplete', pending=True)
+        del missing_disk['disk']
+        with self.assertRaises(ValueError):
+            allocate([job('ok')], self.snapshot, [missing_disk], now=NOW)
