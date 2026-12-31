@@ -1,29 +1,47 @@
 # Jahrixstack
 
-An adaptation of [Theo Browne’s tstack](https://github.com/t3dotgg/tstack). The [intent-first skill](skills/intent-first/SKILL.md) owns an ordinary engineering outcome. Small edits stay inline. The existing PR skills retain their distinct publication and merge boundaries.
+How one person ships many projects with coding agents. It began as an adaptation of [Theo Browne's tstack](https://github.com/t3dotgg/tstack).
 
-| Decision | Existing behavior retained or corrected |
+One capable agent owns a change from the rough request to the trunk. Three things steer it:
+
+| | Where |
 |---|---|
-| Scope | Reuse project instructions and focused checks. Time alone never warrants approval. Expensive or consequential actions retain their gates. |
-| Verification | Bind evidence to HEAD, index and dirty file contents. Screenshots require actual inspection. An interruption invalidates a check in progress. |
-| Review | [duo-loop](skills/duo-loop/SKILL.md) defines one fresh review protocol. Council requests wider coverage explicitly. Provider and effort depend on allowed capabilities and comparable results. No agent launch by these scripts. |
-| Portfolio runs | [megacook](skills/megacook/SKILL.md) covers discovery and implementation across many repositories and providers, only on request. Its scripts read Git state, plan admission from supplied quota and load readings, and time checks. They launch no agents. |
-| Delivery | Full-send and full-stop retain separate merge authority. File-pr, takeover, modernize and leaving-pr-comments retain their existing roles. Babysit-pr uses T3’s native watch or the existing standalone watcher. |
-| Landing | [land.py](tools/land.py) lands branches on the trunk without pull requests: one writer, the exact commit tested, no green from a gate that ran nothing. [plant.py](tools/plant.py) puts bugs into the new lines, and a branch whose tests catch them all needs no reviewer. Core files, changed tests and code no planted bug can reach do. Each repository keeps its gate in `.agents/land.json`. It runs on this computer only, so other systems are checked by CI after the landing. |
-| Recovery | Local SQLite state under the user profile. Handoffs verify a shared revision and file contents and carry no pass or permission. Session and usage-limit recovery remain host features. |
+| **Design principles** | [design-principles](skills/design-principles/SKILL.md): only what agents got wrong without it |
+| **Project goals** | [project-goals](skills/project-goals/SKILL.md): what "done" means in each product |
+| **Empirical research** | [measure.py](tools/measure.py) for the workflow, [plant.py](tools/plant.py) for the tests: numbers instead of a skill that asks for them |
 
-## Evidence behind the changes
+| Part | What it does |
+|---|---|
+| Landing | [land.py](tools/land.py) lands branches on the trunk without pull requests: one writer, the exact commit tested, and no green from a gate that ran nothing. It plants bugs in the new lines and asks for a reviewer only where they can't answer. Each repository keeps its gate in `.agents/land.json`. |
+| Guards | [guards/git](guards/git) are Git hooks, so they hold for every agent and shell. A gated trunk moves only through a landing. [guards/shell](guards/shell) stops commands that reach somebody else's process or repository. |
+| Skills | [intent-first](skills/intent-first/SKILL.md) to build, [ship](skills/ship/SKILL.md) to land, [review-loop](skills/review-loop/SKILL.md) when the gate asks for a review, [quality-loop](skills/quality-loop/SKILL.md) for what people see, [megacook](skills/megacook/SKILL.md) for many repositories at once and only on request. |
+| Hosted CI | Only for what this computer can't answer: another system, a clean machine, outside contributors. |
 
-- [Theo’s review loop](https://github.com/t3dotgg/tstack/blob/main/skills/sol-loop/SKILL.md) and [Lauren Tan’s pstack](https://github.com/cursor/plugins/tree/main/pstack/skills/correct) informed fresh criticism and moving repeated failures into executable checks. Automatic panels conflict with the installed helper policy.
-- Julius Marminge’s [#62590](https://github.com/pingdotgg/t3code/pull/62590) reproduced excess reads with synthetic historical data. [#62603](https://github.com/pingdotgg/t3code/pull/62603) distinguished progress from findings on edited comments. [Theo’s follow-up](https://github.com/pingdotgg/t3code/pull/62961) and [#62405](https://github.com/pingdotgg/t3code/pull/62405) informed bounded reads and cache invalidation.
-- Maria’s [schedule gates](https://github.com/pingdotgg/t3code/pull/50365), [remote questions](https://github.com/pingdotgg/t3code/pull/59564), [context boundaries](https://github.com/pingdotgg/t3code/pull/61154) and [MCP liveness](https://github.com/pingdotgg/t3code/pull/59617) informed checking current state, suppressing stale wakes and using native remote transport. No duplicate scheduler or MCP server.
-- [Boris Cherny](https://github.com/anthropics/claude-code/pull/16549), [Peter Steinberger](https://steipete.me/posts/just-talk-to-it), [Mitchell Hashimoto](https://mitchellh.com/writing/my-ai-adoption-journey) and [Simon Willison](https://simonwillison.net/guides/agentic-engineering-patterns/red-green-tdd/) informed scoped tools, short verification cycles, recurring corrections and failing-first fixtures.
-- [OpenAI’s harness](https://openai.com/index/harness-engineering/), [Anthropic’s evaluation guidance](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) and [harness audit](https://claude.dev/blog/unhobbling-agent-harnesses/) motivate direct output checks and removing rituals that no longer improve outcomes. [Claude goals](https://code.claude.com/docs/en/goal) and [Codex hooks](https://developers.openai.com/codex/hooks/) have distinct pause, trust and continuation semantics.
+## Order of defence
 
-## Verification and model trials
+Make the mistake impossible in the code. If that fails, let a test, the gate or a guard catch it. Then a skill. Review finds what is missing, and each find becomes a check. This is [Lauren Tan's order](https://redreamality.com/blog/lauren-tan-poteto-trust-before-parallel/).
 
-Python 3.10+, Git. Run `python3 -m unittest discover -s tests` and `python3 -m unittest discover -s skills/babysit-pr/tests`. Set `JAH_VISUAL_TEST=1` with Node, Playwright and its Chromium headless shell installed to include actual rendering. The static renderer disables page scripts and network loads. Use native project tests and screenshots for dynamic apps.
+## Measured, December 2026
 
-`tools/bench.py start CASE PROVIDER MODEL EFFORT` makes a disposable task (runtime, seats or watch). Give a permitted model only the work directory and its request. `score RUN --interventions N --tests RUN/work/test.py --evidence FILE` runs held-out behavior checks and the candidate regression against the original and result. Optional measured `--tokens` and `--tool-calls` stay unknown when absent. Use an isolated, authorized test environment and inspect candidate code before scoring. This executes Python, without a security sandbox. Evidence presence is measured separately from its quality. `tools/compare.py` groups score files by case, scorer version, provider, model and effort. Keep runtime environment and budgets fixed. Never promote a model on synthetic fixture runs alone.
+The month before this version, on one Windows computer:
 
-The scripts do not edit trust, install providers, submit prompts or start sessions. Hooks are optional. Check effective registration with the host. Codex must trust each new definition before it runs. File checks alone cannot establish host execution.
+- 235 agent sessions, 23,643 tool calls. `outcome.py`, a record of evidence that agents filled in themselves, was begun about 50 times and finished about 20. The landing gate now produces that evidence, so the record is gone.
+- The three hooks at the end of every turn ran 1,220 times and stopped an agent twice. Gone.
+- The guard against deleted tests read command text and stopped 70 commands. We read 23 of those: none was a lost test. It now asks Git.
+- Private repositories spent $20.76 of hosted CI at list price. macOS jobs that no longer exist were the largest part.
+- A pull request in the largest repository took 208 minutes from opening to merge (median of 147).
+
+Skills nobody used or that repeated another (`council`, `duo-loop`, `babysit-pr`, `file-pr`, `full-send`, `full-stop`, `leaving-pr-comments`, `modernize`, `takeover`) are in the history before this version.
+
+Theo Browne's [idle GPU fault](https://www.ai.joaoqueiros.com/blog/t3-code-gpu-performance-bug-ai-debugging-fable-codex) is why step 2 of intent-first asks for an experiment: agents changed over 10,000 lines for a plausible cause before anyone switched the animations off. [DORA](https://dora.dev/capabilities/trunk-based-development/) describes the small branches this relies on.
+
+## Use
+
+Python 3.10+ and Git.
+
+    python tools/install.py          skills, guards and tools for Claude and Codex; what it replaces goes to a backup
+    python tools/land.py run REPO BRANCH --push
+    python tools/measure.py ci OWNER/REPO
+    python -m unittest discover -s tests
+
+The gate runs on this computer and runs the branch's own code. It is no sandbox and it can't see other systems.
