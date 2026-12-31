@@ -1,13 +1,13 @@
 ---
 name: review-loop
-description: One independent review by another model. Triggers - "review loop", "fresh eyes", "get it reviewed", "soul loop", "duo", "council", "verify the PR", "verdict", land.py says nobody has reviewed it.
+description: One independent review by a fresh Sonnet 5.6. Triggers - "review loop", "fresh eyes", "get it reviewed", "soul loop", "duo", "council", "verify the PR", "verdict", land.py says nobody has reviewed it.
 ---
 
 # Review
 
 For what a machine can't answer: core files, a changed existing test, code no planted bug can reach, or when Jah asks. The gate decides which, so don't add reviews it didn't ask for.
 
-1. One reviewer that did not build it, from another model family when there is one. Read-only on the product, free to run anything in a scratch copy.
+1. One fresh Claude Sonnet 5.6 that did not build it, medium effort. No Codex or Astra (Jah 2026-12-30). Read-only on the product, free to run anything in a scratch copy.
 2. Give it the request in Jah's words, the exact commit and its base, and what must hold. Not your reasoning, not your verdict, not other reviews.
 3. Ask it to break the change by running it. Each problem needs an input, the wrong result, the right one, and a failing test left behind. An opinion is not a problem.
 4. It ends with PASS or FAIL and `- ` lines naming what it ran and saw. "The builder's tests pass" is not evidence.
