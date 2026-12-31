@@ -98,6 +98,23 @@ def prose(file, text):
     return words
 
 
+def without(text, at, file):
+    """The line left out, for a file with nothing to turn round. Only a whole statement, and never one that would not compile."""
+    line = text[at - 1]
+    body = line.strip()
+    if file.lower().endswith('.py'):
+        if NO_CODE[False].match(line) or body.startswith(('def ', 'class ', '@', 'pass')) or body.endswith(':'):
+            return []
+        gone = line[:len(line) - len(line.lstrip())] + 'pass'
+        try:
+            compile('\n'.join([*text[:at - 1], gone, *text[at:]]), file, 'exec')
+        except (SyntaxError, ValueError):
+            return []
+        return [gone]
+    # A call or an assignment to something that is already there. Without a declaration nothing would compile.
+    return [''] if file.lower().endswith(C_LIKE) and re.match(r'(await )?[\w.$\[\]]+(\(| [-+*/|&]?= ).*;$', body) else []
+
+
 def choose(tree, lines, seed, most=MOST):
     """A fixed choice for a commit, spread over its files, so a second run asks the same questions. Every file gets one."""
     dice, by_file = random.Random(seed), []
@@ -105,7 +122,8 @@ def choose(tree, lines, seed, most=MOST):
         whole = (tree / file).read_bytes().decode('utf-8', 'surrogateescape')
         text, words = whole.split('\n'), prose(file, whole)
         both = [(at, bugs(text[at - 1], file)) for at in lines[file] if at <= len(text) and at not in words]
-        found = [(file, at, bug) for at, (telling, _) in both for bug in telling] or [(file, at, bug) for at, (_, numbers) in both for bug in numbers]
+        found = [(file, at, bug) for at, (telling, _) in both for bug in telling] or [(file, at, bug) for at, (_, numbers) in both for bug in numbers] or \
+            [(file, at, bug) for at, _ in both for bug in without(text, at, file)]
         dice.shuffle(found)
         by_file.append(found)
     chosen, most = [], max(most, len(by_file))
