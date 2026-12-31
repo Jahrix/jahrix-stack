@@ -3,7 +3,7 @@
   "core": ["tools/land.py", "tools/plant.py", "tools/install.py", "guards/*", "tests/test_land.py", "tests/test_plant.py", "tests/test_land_review.py", "tests/test_guards.py", "skills/*/SKILL.md"],
   "tests": ["tests/*"],
   "gate": [
-    {"run": ["python", "-m", "unittest", "discover", "-s", "tests"], "count": "Ran (\\d+) tests", "min": 100, "timeout": 900}
+    {"run": ["python", "tests/run.py"], "count": "Ran (\\d+) tests", "min": 110, "timeout": 900}
   ],
   "plant": [
     {"files": ["skills/megacook/scripts/*"], "run": ["python", "-m", "unittest", "tests.test_megacook_plan", "tests.test_megacook_inventory", "tests.test_megacook_evidence"], "timeout": 120},

@@ -42,6 +42,6 @@ Python 3.10+ and Git.
     python tools/install.py          skills, guards and tools for Claude and Codex; what it replaces goes to a backup
     python tools/land.py run REPO BRANCH --push
     python tools/measure.py ci OWNER/REPO
-    python -m unittest discover -s tests
+    python tests/run.py
 
 The gate runs on this computer and runs the branch's own code. It is no sandbox and it can't see other systems.

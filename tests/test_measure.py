@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -27,10 +29,27 @@ class Ci(unittest.TestCase):
                 job(start='13:00:00', end='13:01:00', name='other')]
         found = measure.summarize_ci(jobs, True)
         self.assertEqual((found['jobs'], found['failed'], found['repeated_minutes']), (4, 1, 1))
+        self.assertEqual([row['failed'] for row in found['by_job'].values()], [1, 0])
 
     def test_a_job_that_never_ran_and_a_public_one_cost_nothing(self):
         self.assertEqual(measure.summarize_ci([job(runner='')], True)['jobs'], 0)
         self.assertEqual(measure.summarize_ci([job()], False)['dollars'], 0)
+
+    def test_every_page_of_runs_is_read_once(self):
+        asked = []
+
+        def gh(path):
+            asked.append(path)
+            if path == 'repos/o/r':
+                return {'private': True}
+            if '/jobs' in path:
+                return {'jobs': [job(sha=path)]}
+            page = int(path.split('&page=')[1].split('&')[0])
+            return {'total_count': 3, 'workflow_runs': [{'id': page * 10 + i, 'event': 'push'} for i in range(2 if page == 1 else 1)]}
+        self.addCleanup(setattr, measure, 'gh', measure.gh)
+        measure.gh = gh
+        found = measure.ci('o/r', '2026-12-01')
+        self.assertEqual((found['runs'], found['jobs'], len(asked)), (3, 3, 6))
 
 
 class Work(unittest.TestCase):
@@ -57,8 +76,15 @@ class Work(unittest.TestCase):
             (root/'p/a.jsonl').write_text(json.dumps(dict(type='x', note='trial-1')) + '\n' + reply('m', '10:00:00', output_tokens=3))
             (root/'p/b.jsonl').write_text(reply('m', '10:00:00', output_tokens=50))
             self.assertEqual(measure.work('2026-12-01', 'trial-1', root)['output'], 3)
-            self.assertEqual(measure.work('2026-12-01', None, root)['sessions'], 2)
+            (root/'p/c.jsonl').write_text(reply('m', '10:00:00') + '\n' + reply('n', '10:03:00'))
+            everything = measure.work('2026-12-01', None, root)
+            self.assertEqual((everything['sessions'], everything['active_minutes']), (3, 3.0))
             self.assertEqual(measure.work('2026-12-03', None, root)['sessions'], 0)
+
+    def test_the_page_says_unknown_and_lists_the_jobs(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            measure.show({'pull_requests': None, 'landed': 0, 'by_job': {'CI / test': dict(jobs=2, minutes=5, failed=1, dollars=0.05)}})
+        self.assertEqual(out.getvalue().splitlines(), ['  pull_requests: unknown', '  landed: 0', '       2 jobs      5 min   1 failed  $0.05  CI / test'])
 
 
 if __name__ == '__main__':
