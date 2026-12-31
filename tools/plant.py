@@ -153,24 +153,24 @@ def plant(tree, lines, rules, seed, run, old=lambda file: None):
             else:
                 caught += 1
             asked.add(file)
-        # Nothing to turn round in these: undo the change itself and keep the tests. They have to miss it.
-        plain = {file: old(file) for file in sorted(set(mine) - asked)}
-        plain = {file: was for file, was in plain.items() if was is not None}
-        if plain:
-            now = {file: (tree / file).read_bytes() for file in plain}
+        # Nothing to turn round in this one: undo its change and keep the tests. They have to miss it. One file at a time,
+        # or a tested file would answer for an untested one.
+        for file in sorted(set(mine) - asked):
+            was, now = old(file), (tree / file).read_bytes()
+            if was is None:
+                continue
+            (tree / file).write_bytes(was)
             try:
-                for file, was in plain.items():
-                    (tree / file).write_bytes(was)
                 failed, output = run(rule['run'], rule)
             finally:
-                for file, new in now.items():
-                    (tree / file).write_bytes(new)
-            if not failed:
-                faults.append(f'{", ".join(plain)}: the tests pass without this change too, so nothing tests it')
-                asked.update(plain)
-            elif not ('invalid' in rule and re.search(rule['invalid'], output)):
+                (tree / file).write_bytes(now)
+            if failed and 'invalid' in rule and re.search(rule['invalid'], output):
+                continue
+            asked.add(file)
+            if failed:
                 caught += 1
-                asked.update(plain)
+            else:
+                faults.append(f'{file}: the tests pass without this change too, so nothing tests it')
         if run(rule['run'], rule)[0]:
             return 0, [f'{words} fails the second time without any planted bug']
         faults += [f'{file}: no planted bug can test it' for file in sorted(set(mine) - asked)]
