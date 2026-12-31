@@ -27,7 +27,7 @@ The month before this version, on one Windows computer:
 
 - 235 agent sessions, 23,643 tool calls. `outcome.py`, a record of evidence that agents filled in themselves, was begun about 50 times and finished about 20. The landing gate now produces that evidence, so the record is gone.
 - The three hooks at the end of every turn ran 1,220 times and stopped an agent twice. Gone.
-- The guard against deleted tests read command text and stopped 70 commands. We read 23 of those: none was a lost test. It now asks Git.
+- The guard against deleted tests read command text and stopped 71 commands. In 62 of them nothing that removes a file named a test. It now asks Git.
 - Private repositories spent $20.76 of hosted CI at list price. macOS jobs that no longer exist were the largest part.
 - A pull request in the largest repository took 208 minutes from opening to merge (median of 147).
 

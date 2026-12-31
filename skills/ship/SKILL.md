@@ -11,6 +11,8 @@ Finished work goes to the trunk through one gate. The trunk's own `.agents/land.
 
 It replays the branch on the newest trunk, tests that exact commit in a clean copy, plants bugs in the new lines to see whether the tests notice, and pushes only that commit. One landing at a time per repository. Without `--push` it is a rehearsal.
 
+Put new tests in a new file: a branch that edits an existing test waits for a review.
+
 - **Landed:** say so with the commit. Delete the branch and its worktree if they are yours.
 - **Sent back, a test failed or a planted bug got through:** fix the code or add the missing test, and run it again. Don't weaken the check.
 - **Sent back, nobody has reviewed it:** use `review-loop`, one round, then `land.py verdict` with the reviewer's evidence.

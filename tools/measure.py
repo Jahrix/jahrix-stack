@@ -133,9 +133,10 @@ def work(since, match, root=None):
         if path.stat().st_mtime < start:
             continue
         with path.open(encoding='utf-8', errors='replace') as file:
-            lines = file.readlines()
-        if match and not any(match in line for line in lines[:12]):
-            continue
+            lines = [line for _, line in zip(range(12), file)]
+            if match and not any(match in line for line in lines):
+                continue
+            lines += file
         counted, spent, first = read_session(lines, start)
         if counted['model_calls']:
             sessions, active = sessions + 1, active + spent

@@ -32,8 +32,8 @@ def same(a, b):
 
 class Install:
     def __init__(self, home):
-        self.home, self.changed = home, []
-        self.backup = home/'.local/state/jahrix-stack'/('before-' + time.strftime('%Y%m%d-%H%M%S'))
+        self.home, self.changed, self.saved = home, [], False
+        self.backup = home/'.local/state/jahrix-stack'/('before-' + time.strftime('%Y%m%d-%H%M%S') + f'-{os.getpid()}')
 
     def retire(self, path):
         """Moves it to the backup. A link is only unlinked, because what it points to belongs to somebody else."""
@@ -43,6 +43,7 @@ class Install:
             saved = self.backup/path.relative_to(self.home)
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(path, saved)
+            self.saved = True
         else:
             return
         self.changed.append('- ' + path.relative_to(self.home).as_posix())
@@ -62,6 +63,7 @@ class Install:
             saved = self.backup/target.relative_to(self.home)
             saved.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target, saved)
+            self.saved = True
         temp = target.with_name(target.name + '.jahrix-tmp')
         temp.write_text(text, encoding='utf-8', newline='\n')
         temp.replace(target)
@@ -114,7 +116,7 @@ class Install:
         rules = self.home/'.agents/RULES.md'
         if rules.is_file() and (self.home/'.codex').is_dir():
             self.write(self.home/'.codex/AGENTS.md', HEADER + rules.read_text(encoding='utf-8-sig'))
-        return {'changed': self.changed, 'backup': str(self.backup) if self.backup.exists() else None}
+        return {'changed': self.changed, 'backup': str(self.backup) if self.saved else None}
 
 
 if __name__ == '__main__':

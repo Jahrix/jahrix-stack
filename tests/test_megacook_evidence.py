@@ -45,14 +45,14 @@ class Evidence(unittest.TestCase):
 
     def test_windows_install_adds_skill_without_replacing_rules(self):
         import runpy
-        install = runpy.run_path(str(ROOT/'tools/install_windows.py'))['install']
+        install = runpy.run_path(str(ROOT/'tools/install.py'))['Install']
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             (home/'.agents').mkdir()
             (home/'.claude').mkdir()
             rules = home/'.agents/RULES.md'
             rules.write_text('local rule')
-            install(home)
+            install(home).run()
             self.assertEqual(rules.read_text(), 'local rule')
             for host in ('.agents', '.claude'):
                 base = home/host/'skills/megacook'
@@ -158,11 +158,11 @@ class Evidence(unittest.TestCase):
 
     def test_windows_install_preserves_user_routes_config(self):
         import runpy
-        install = runpy.run_path(str(ROOT / 'tools/install_windows.py'))['install']
+        install = runpy.run_path(str(ROOT / 'tools/install.py'))['Install']
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             (home / '.claude').mkdir()
-            install(home)
+            install(home).run()
             routes = home / '.config/jahrix-stack/megacook-routes.json'
             routes.parent.mkdir(parents=True, exist_ok=True)
             custom = {
@@ -171,7 +171,7 @@ class Evidence(unittest.TestCase):
                 'review': {'provider': 'custom-r', 'account': 'AcctR', 'model': 'mod-r'},
             }
             routes.write_text(json.dumps(custom), encoding='utf-8')
-            install(home)
+            install(home).run()
             self.assertEqual(json.loads(routes.read_text(encoding='utf-8')), custom)
 
             now = int(time.time())
