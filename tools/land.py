@@ -14,6 +14,7 @@ The gate runs the branch's own code, which could print any number. Whether tests
 """
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -269,12 +270,17 @@ class Landing:
                 return problem
         if git(tree, 'rev-parse', 'HEAD') != commit or git(tree, 'status', '--porcelain', '--untracked-files=no'):
             return 'the gate changed the files it was testing'
-        (self.folder / f'counts-{commit}.json').write_text(json.dumps(counts), encoding='utf-8')
+        self.count_file(commit).write_text(json.dumps(counts), encoding='utf-8')
         return None
+
+    def count_file(self, commit):
+        """Numbers only compare when the same gate counted them, so its steps are part of the name."""
+        steps = hashlib.sha256(json.dumps(self.config['gate'], sort_keys=True).encode()).hexdigest()[:12]
+        return self.folder / f'counts-{commit}-{steps}.json'
 
     def counts(self, tree, commit):
         """How many tests each suite ran on a commit. Runs them if nobody has."""
-        file = self.folder / f'counts-{commit}.json'
+        file = self.count_file(commit)
         if not file.exists():
             back = git(tree, 'rev-parse', 'HEAD')
             git(tree, 'checkout', '-q', '--detach', commit, config=PLAIN)

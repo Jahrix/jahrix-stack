@@ -368,6 +368,22 @@ class Land(unittest.TestCase):
         self.branch('fewer', {'app/y.py': 'import unittest\nclass T(unittest.TestCase):\n    pass\n'}, reviewed=False)
         self.refuses('fewer', saying='fewer tests than the trunk: [2] instead of [3]')
 
+    def test_a_new_suite_in_the_gate_is_counted_on_the_trunk_before_it_is_compared(self):
+        """Found by the last review: counts of the old gate were held against the new one, step by step."""
+        self.proving()
+        many = 'import unittest\nclass T(unittest.TestCase):\n' + ''.join(f'    def test_{n}(self):\n        pass\n' for n in 'abc')
+        config = json.loads((self.repo / land.CONFIG).read_text(encoding='utf-8'))
+        suite = {**config['gate'][0], 'run': [sys.executable, '-m', 'unittest', 'discover', '-s', 'side']}
+        self.branch('suite', {'side/test_side.py': many, land.CONFIG: json.dumps({**config, 'gate': [suite, *config['gate']], 'plant': [
+            {'files': ['app/*.py', 'side/*.py'], 'run': config['gate'][0]['run']}]})})
+        self.assertEqual(self.land('suite'), 0, self.out.getvalue())
+        git(self.repo, 'fetch', '-q', 'origin', 'main')
+        self.branch('fewer', {'side/test_side.py': many.replace('def test_c', 'def later_c')}, reviewed=False, start='FETCH_HEAD')
+        self.refuses('fewer', saying='fewer tests than the trunk: [2, 1] instead of [3, 1]')
+        good = self.spec(('18, True', True), ('17, True', False), ('18, False', False))
+        self.branch('good', {'app/adult.py': self.ADULT, 'spec/test_adult.py': good}, reviewed=False, start='FETCH_HEAD')
+        self.assertEqual(self.land('good'), 0, self.out.getvalue())
+
     def test_words_like_ignore_in_a_new_test_are_fine(self):
         self.proving()
         good = self.spec(('18, True', True), ('17, True', False), ('18, False', False)) + '        self.assertNotEqual("ignore", "skip")\n'

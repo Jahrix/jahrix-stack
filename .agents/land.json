@@ -4,7 +4,7 @@
   "tests": ["tests/*", "skills/*/tests/*"],
   "gate": [
     {"run": ["python", "-m", "unittest", "discover", "-s", "skills/babysit-pr/tests"], "count": "Ran (\\d+) tests", "min": 3, "timeout": 120},
-    {"run": ["python", "-m", "unittest", "discover", "-s", "tests"], "count": "Ran (\\d+) tests", "min": 100, "timeout": 900}
+    {"run": ["python", "-m", "unittest", "discover", "-s", "tests"], "count": "Ran (\\d+) tests", "min": 101, "timeout": 900}
   ],
   "plant": [
     {"files": ["skills/megacook/scripts/*"], "run": ["python", "-m", "unittest", "tests.test_megacook_plan", "tests.test_megacook_inventory", "tests.test_megacook_evidence"], "timeout": 120},
