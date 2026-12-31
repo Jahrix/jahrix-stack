@@ -65,7 +65,7 @@ class Repository(unittest.TestCase):
         self.git('remote', 'set-head', 'origin', 'main')
 
     def git(self, *args, ok=True, **env):
-        done = subprocess.run([GIT, '-C', str(self.repo), *args], env={**self.env, **env}, capture_output=True, text=True, encoding='utf-8')
+        done = subprocess.run([GIT, '-C', str(self.repo), *args], env={**self.env, **env}, capture_output=True, text=True, encoding='utf-8', errors='replace')
         self.assertEqual(done.returncode == 0, ok, done.stdout + done.stderr)
         return done.stderr
 
