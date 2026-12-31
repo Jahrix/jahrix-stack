@@ -309,7 +309,8 @@ class Landing:
                  for file in plant.changed(self.repo, self.trunk, commit) if not plant.matching(file, aside)}
         # A file that only loses lines has nothing to plant in. The suites have answered for it.
         lines = {file: at for file, at in lines.items() if at}
-        caught, faults = plant.plant(tree, lines, self.config.get('plant', []), commit, run)
+        caught, faults = plant.plant(tree, lines, self.config.get('plant', []), commit, run,
+                                     lambda file: plant.original(self.repo, self.trunk, file))
         if faults:
             return f'its tests catch {caught} planted bugs, but not all. Test these, or have it reviewed:\n  ' + '\n  '.join(faults)
         return None

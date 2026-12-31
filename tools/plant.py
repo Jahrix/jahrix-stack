@@ -98,23 +98,6 @@ def prose(file, text):
     return words
 
 
-def without(text, at, file):
-    """The line left out, for a file with nothing to turn round. Only a whole statement, and never one that would not compile."""
-    line = text[at - 1]
-    body = line.strip()
-    if file.lower().endswith('.py'):
-        if NO_CODE[False].match(line) or body.startswith(('def ', 'class ', '@', 'pass')) or body.endswith(':'):
-            return []
-        gone = line[:len(line) - len(line.lstrip())] + 'pass'
-        try:
-            compile('\n'.join([*text[:at - 1], gone, *text[at:]]), file, 'exec')
-        except (SyntaxError, ValueError):
-            return []
-        return [gone]
-    # A call or an assignment to something that is already there. Without a declaration nothing would compile.
-    return [''] if file.lower().endswith(C_LIKE) and re.match(r'(await )?[\w.$\[\]]+(\(| [-+*/|&]?= ).*;$', body) else []
-
-
 def choose(tree, lines, seed, most=MOST):
     """A fixed choice for a commit, spread over its files, so a second run asks the same questions. Every file gets one."""
     dice, by_file = random.Random(seed), []
@@ -122,8 +105,7 @@ def choose(tree, lines, seed, most=MOST):
         whole = (tree / file).read_bytes().decode('utf-8', 'surrogateescape')
         text, words = whole.split('\n'), prose(file, whole)
         both = [(at, bugs(text[at - 1], file)) for at in lines[file] if at <= len(text) and at not in words]
-        found = [(file, at, bug) for at, (telling, _) in both for bug in telling] or [(file, at, bug) for at, (_, numbers) in both for bug in numbers] or \
-            [(file, at, bug) for at, _ in both for bug in without(text, at, file)]
+        found = [(file, at, bug) for at, (telling, _) in both for bug in telling] or [(file, at, bug) for at, (_, numbers) in both for bug in numbers]
         dice.shuffle(found)
         by_file.append(found)
     chosen, most = [], max(most, len(by_file))
@@ -136,7 +118,13 @@ def matching(file, patterns):
     return any(fnmatchcase(file.lower(), pattern.lower()) for pattern in patterns)
 
 
-def plant(tree, lines, rules, seed, run):
+def original(repo, base, file):
+    """The file as it was, or None when it is new."""
+    done = subprocess.run(['git', '-C', str(repo), 'show', f'{base}:{file}'], capture_output=True)
+    return None if done.returncode else done.stdout
+
+
+def plant(tree, lines, rules, seed, run, old=lambda file: None):
     """run(command, rule) gives (something true when it failed, output). Returns how many bugs were caught, and what stands in the way."""
     caught, faults = 0, []
     for number, rule in enumerate(rules):
@@ -165,6 +153,24 @@ def plant(tree, lines, rules, seed, run):
             else:
                 caught += 1
             asked.add(file)
+        # Nothing to turn round in these: undo the change itself and keep the tests. They have to miss it.
+        plain = {file: old(file) for file in sorted(set(mine) - asked)}
+        plain = {file: was for file, was in plain.items() if was is not None}
+        if plain:
+            now = {file: (tree / file).read_bytes() for file in plain}
+            try:
+                for file, was in plain.items():
+                    (tree / file).write_bytes(was)
+                failed, output = run(rule['run'], rule)
+            finally:
+                for file, new in now.items():
+                    (tree / file).write_bytes(new)
+            if not failed:
+                faults.append(f'{", ".join(plain)}: the tests pass without this change too, so nothing tests it')
+                asked.update(plain)
+            elif not ('invalid' in rule and re.search(rule['invalid'], output)):
+                caught += 1
+                asked.update(plain)
         if run(rule['run'], rule)[0]:
             return 0, [f'{words} fails the second time without any planted bug']
         faults += [f'{file}: no planted bug can test it' for file in sorted(set(mine) - asked)]
@@ -189,7 +195,7 @@ def main(repo, base, tip='HEAD'):
             base = git('merge-base', base, tip)
             lines = {file: [at + i for at, new in added(repo, base, tip, file) for i in range(len(new))]
                      for file, how in changed(repo, base, tip).items() if how in ('added', 'edited')}
-            caught, faults = plant(tree, lines, config.get('plant', []), tip, run)
+            caught, faults = plant(tree, lines, config.get('plant', []), tip, run, lambda file: original(repo, base, file))
         finally:
             git('worktree', 'remove', '--force', str(tree))
     print(*faults, f'{caught} caught, {len(faults)} to look at', sep='\n')
