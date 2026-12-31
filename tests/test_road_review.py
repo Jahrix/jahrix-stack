@@ -51,6 +51,16 @@ class Trunk(test_guards.Repository):
         self.commit()
         self.assertIn('lands through its gate', self.git('push', 'origin', 'main:stable', ok=False))
 
+    def test_a_push_to_another_place_than_the_fetch(self):
+        self.gated()
+        place = self.home/'publish.git'
+        subprocess.run([test_guards.GIT, 'clone', '-q', '--bare', str(self.remote), str(place)], check=True, env=self.env)
+        subprocess.run([test_guards.GIT, '--git-dir', str(place), 'branch', '-m', 'main', 'stable'], check=True, env=self.env)
+        self.git('remote', 'set-url', '--push', 'origin', str(place))
+        self.write('app.py', 'print(12)')
+        self.commit()
+        self.assertIn('lands through its gate', self.git('push', 'origin', 'main:stable', ok=False))
+
     def test_a_project_key(self):
         self.write('env.txt', 'TOKEN=sk-proj-' + 'a' * 40 + '_' + 'a' * 40)
         self.assertIn('OpenAI key', self.commit(ok=False))
@@ -63,7 +73,7 @@ class Commands(unittest.TestCase):
 
     def test_case_and_place(self):
         self.check(['stop-process -name java', 'gps java | kill', 'TASKKILL /F /im java.exe', 'cd x && JAVA=1 pkill java', 'if true; then pkill java; fi',
-                    'bash -c "pkill java"', '(killall java)'], True)
+                    'bash -c "pkill java"', '(killall java)', '/usr/bin/pkill -f server', r'C:\Windows\System32\taskkill.exe /IM java.exe'], True)
 
     def test_text_that_names_a_command(self):
         self.check(['echo "never use pkill java"', 'grep -rn "Stop-Process -Name" docs', 'git log --grep "taskkill /IM"'], False)
@@ -86,12 +96,13 @@ class Numbers(unittest.TestCase):
     def test_a_run_with_more_jobs_than_a_page_holds(self):
         def gh(path):
             if '/jobs?' in path:
-                return {'total_count': 101, 'jobs': [test_measure.job(str(n)) for n in range(1 if 'page=2' in path else 100)]}
+                page = int(path.split('&page=')[1])
+                return {'total_count': 1001, 'jobs': [test_measure.job(str(n)) for n in range((page - 1) * 100, min(page * 100, 1001))]}
             if '/runs?' in path:
                 return {'total_count': 1, 'workflow_runs': [{'event': 'push', 'id': 1}]}
             return {'private': True}
         with patch.object(measure, 'gh', gh):
-            self.assertEqual(measure.ci('x/y', '2026-12-01')['jobs'], 101)
+            self.assertEqual(measure.ci('x/y', '2026-12-01')['jobs'], 1001)
 
     def test_a_failed_rehearsal_and_a_broken_test_score_nothing(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:

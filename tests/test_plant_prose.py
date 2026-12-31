@@ -31,6 +31,9 @@ class Prose(unittest.TestCase):
     def test_bugs_go_into_code_and_not_into_words(self):
         self.assertEqual(self.lines_asked('a.py', SOURCE), {5, 6, 13})
 
+    def test_a_comment_behind_the_quotes_is_no_code(self):
+        self.assertEqual(self.lines_asked('a.py', '"""Example\nwords and more"""  # module documentation\n'), set())
+
     def test_a_file_that_does_not_parse_is_asked_everywhere(self):
         self.assertIn(7, self.lines_asked('a.py', SOURCE + 'x = (\n'))
 

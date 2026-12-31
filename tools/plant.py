@@ -94,7 +94,7 @@ def prose(file, text):
         if token.type == tokenize.STRING and first < last:
             words.update(range(first + 1, last))
             # The first and the last line may hold code beside the quotes.
-            words.update([first] if not lines[first - 1][:left].strip() else [], [last] if not lines[last - 1][right:].strip() else [])
+            words.update([first] if not lines[first - 1][:left].strip() else [], [last] if lines[last - 1][right:].strip()[:1] in ('', '#') else [])
     return words
 
 

@@ -22,9 +22,9 @@ def ours(url):
     return "Jahrix/" in url or "aurelia-works/" in url or any(os.path.exists(os.path.join(root, p)) for p in ("AGENTS.md", "CLAUDE.md", ".agents"))
 
 
-def trunk_of(remote):
-    """Asked of the remote itself. What this checkout remembers can be old."""
-    head = re.match(r"ref: (\S+)\s+HEAD", git("ls-remote", "--symref", remote, "HEAD").stdout)
+def trunk_of(url):
+    """Asked of the place this push goes to. What this checkout remembers can be old, and a remote can fetch from somewhere else."""
+    head = re.match(r"ref: (\S+)\s+HEAD", git("ls-remote", "--symref", url, "HEAD").stdout)
     return {head[1]} if head else {"refs/heads/main", "refs/heads/master"}
 
 
@@ -69,7 +69,7 @@ def refusal(line, trunk):
 def main():
     if os.environ.get("SKIP_HOOKS") == "1" or os.environ.get("JAH_OK") == "1" or not ours(sys.argv[2]):
         return 0
-    trunk = trunk_of(sys.argv[1])
+    trunk = trunk_of(sys.argv[2])
     for line in sys.stdin.read().splitlines():
         why = refusal(line, trunk)
         if why:

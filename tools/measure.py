@@ -69,12 +69,10 @@ def ci(repo, since):
             break
 
     def jobs(run):
-        found = []
-        for page in range(1, 11):
-            part = gh(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100&filter=all&page={page}")
+        found, part = [], None
+        while part is None or part['jobs'] and len(found) < part['total_count']:
+            part = gh(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100&filter=all&page={len(found) // 100 + 1}")
             found += part['jobs']
-            if len(found) >= part['total_count'] or not part['jobs']:
-                break
         return [{**job, 'event': run['event']} for job in found]
     with ThreadPoolExecutor(8) as pool:
         found = [job for group in pool.map(jobs, runs) for job in group]
