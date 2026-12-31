@@ -1,0 +1,8 @@
+{
+  "trunk": "main",
+  "core": ["tools/land.py", "tests/test_land.py", "tools/install_windows.py", "skills/intent-first/scripts/*"],
+  "gate": [
+    {"run": ["python", "-m", "unittest", "discover", "-s", "skills/babysit-pr/tests"], "count": "Ran (\\d+) tests", "min": 3, "timeout": 120},
+    {"run": ["python", "-m", "unittest", "discover", "-s", "tests"], "count": "Ran (\\d+) tests", "min": 60, "timeout": 900}
+  ]
+}
