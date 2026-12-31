@@ -7,6 +7,7 @@
 "invalid" matches the output of a bug that does not even compile. It counts for nothing.
 """
 from fnmatch import fnmatchcase
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tokenize
 
 MOST = 12
 # Python takes a file of the same size, changed within the same second, for the old one. Two planted bugs often are just that.
@@ -78,12 +80,31 @@ def bugs(line, file='.ts'):
     return [put(match, new) for old, new in SWAPS for match in old.finditer(code)], [put(match, str(int(match[0]) + 1)) for match in NUMBER.finditer(code)]
 
 
+def prose(file, text):
+    """The lines of a Python file inside a string of several lines, such as a docstring. No test can answer for words."""
+    if not file.lower().endswith('.py'):
+        return set()
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, SyntaxError, UnicodeError):
+        return set()
+    words, lines = set(), text.split('\n')
+    for token in tokens:
+        (first, left), (last, right) = token.start, token.end
+        if token.type == tokenize.STRING and first < last:
+            words.update(range(first + 1, last))
+            # The first and the last line may hold code beside the quotes.
+            words.update([first] if not lines[first - 1][:left].strip() else [], [last] if not lines[last - 1][right:].strip() else [])
+    return words
+
+
 def choose(tree, lines, seed, most=MOST):
     """A fixed choice for a commit, spread over its files, so a second run asks the same questions. Every file gets one."""
     dice, by_file = random.Random(seed), []
     for file in sorted(lines):
-        text = (tree / file).read_bytes().decode('utf-8', 'surrogateescape').split('\n')
-        both = [(at, bugs(text[at - 1], file)) for at in lines[file] if at <= len(text)]
+        whole = (tree / file).read_bytes().decode('utf-8', 'surrogateescape')
+        text, words = whole.split('\n'), prose(file, whole)
+        both = [(at, bugs(text[at - 1], file)) for at in lines[file] if at <= len(text) and at not in words]
         found = [(file, at, bug) for at, (telling, _) in both for bug in telling] or [(file, at, bug) for at, (_, numbers) in both for bug in numbers]
         dice.shuffle(found)
         by_file.append(found)
