@@ -17,5 +17,3 @@ Success is one person outside this PC using a product twice. A repository's own 
 | Radio, PeerSync | one real flight, start to finish |
 | Linkra, Jahrixstack | it caught something real in our own releases |
 | Everything else | it still builds; add nothing without Jah |
-
-First what a user can lose, then the last step before they can have it, then what they see or wait for. Tools for us come last, unless they remove a failure that keeps coming back.
