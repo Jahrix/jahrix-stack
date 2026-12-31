@@ -13,12 +13,12 @@ class Plant(unittest.TestCase):
         for line, wanted in (('if (a === b && c)', ['if (a !== b && c)', 'if (a === b || c)']), ('return x <= 3', ['return x > 3']), ('if a < b:', ['if a >= b:']),
                              ('if (!ready) stop();', ['if (ready) stop();']), ('if not done and ok:', ['if done and ok:', 'if not done or ok:']), ('x = a + b', ['x = a - b'])):
             with self.subTest(line):
-                self.assertEqual(sorted(plant.bugs(line)), sorted(wanted))
+                self.assertEqual(sorted(plant.bugs(line, 'a.ts' if '(' in line or 'return' in line else 'a.py')[0]), sorted(wanted))
 
     def test_words_comments_and_types_are_not_code(self):
         for line in ("say('a && b')", '// a && b', '# not here', 'import { a } from "b"', 'call(x) // true', 'println!("a == b")', "f(x => x)", 'Vec<u8>', 'a -> b'):
             with self.subTest(line):
-                self.assertEqual(plant.bugs(line), [])
+                self.assertEqual(plant.bugs(line, 'a.py' if line.startswith('#') else 'a.rs')[0], [])
 
     def test_files_come_back_and_only_the_first_rule_answers(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -28,10 +28,10 @@ class Plant(unittest.TestCase):
 
             def run(words, rule):
                 seen.append((words[0], (tree / 'a.py').read_bytes() != before))
-                return len(seen) == 1, 'does not compile' if len(seen) == 1 else ''
+                return len(seen) == 2, 'does not compile' if len(seen) == 2 else ''
             rules = [{'files': ['*.PY'], 'run': ['first'], 'invalid': 'not compile'}, {'files': ['a*'], 'run': ['second']}]
             caught, missed = plant.plant(tree, {'a.py': [1, 2]}, rules, 'seed', run)
-            self.assertEqual((caught, len(missed), seen), (0, 1, [('first', True), ('first', True)]))
+            self.assertEqual((caught, len(missed), seen), (0, 1, [('first', False), ('first', True), ('first', True), ('first', False)]))
             self.assertEqual((tree / 'a.py').read_bytes(), before)
 
     def test_bugs_of_the_same_size_in_the_same_second_are_told_apart(self):

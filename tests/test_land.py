@@ -328,7 +328,7 @@ class Land(unittest.TestCase):
     def test_a_branch_whose_tests_notice_nothing_goes_back_and_is_told_why(self):
         self.proving()
         self.branch('weak', {'app/adult.py': self.ADULT, 'spec/test_adult.py': self.spec(('18, True', True))}, reviewed=False)
-        self.refuses('weak', saying='its tests miss 1 of 2 planted bugs')
+        self.refuses('weak', saying='its tests catch 1 planted bugs, but not all')
         self.assertIn('app/adult.py:2 still passes with `return age >= 18 or member`', self.out.getvalue())
         self.review('weak')
         self.assertEqual(self.land('weak'), 0, self.out.getvalue())
@@ -336,7 +336,7 @@ class Land(unittest.TestCase):
     def test_what_a_planted_bug_cannot_answer_for_needs_a_review(self):
         self.proving()
         old = 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n'
-        for name, files, why in (('softer', {'spec/test_old.py': old}, 'changes an existing test'), ('core', {'app/core.py': 'A = 1\n'}, 'touches the core'),
+        for name, files, why in (('softer', {'spec/test_old.py': old}, 'changes what existing tests check'), ('core', {'app/core.py': 'A = 1\n'}, 'touches the core'),
                                  ('other', {'app/run.sh': 'rm x\n'}, 'no planted bug can test app/run.sh')):
             with self.subTest(name):
                 self.branch(name, files, reviewed=False)

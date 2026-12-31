@@ -14,7 +14,6 @@ The gate runs the branch's own code, which could print any number. Whether tests
 """
 import argparse
 from contextlib import contextmanager
-from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -31,6 +30,9 @@ CONFIG = '.agents/land.json'
 BATCH = 3
 ALWAYS_CORE = (CONFIG, '.github/*')
 WORDS = ('*.md', '*.txt', '*.png', '*.jpg')  # nothing in them runs
+# An existing test file may only grow by whole tests and helpers. Anything put inside a test could switch it off.
+GROWS = re.compile(r'\s*(async )?(def |class |fn |it\(|test\(|describe\(|function |const |import |from |use |mod |#\[(test|cfg)|@Test|public |private |static |//|/\*|#)')
+SWITCH = re.compile(r'(?i)\b(x?(it|test|describe)\.(skip|only|todo|fails)|xit|xdescribe|skip\w*|xfail|ignore|disabled|expectedFailure)\b')
 
 
 class Refused(Exception):
@@ -181,24 +183,32 @@ class Landing:
         self.passed.add(tip)
         return tip
 
-    def needs_review(self, tip):
-        """Why this branch can't prove itself, or None."""
-        if self.is_core(tip):
-            return 'it touches the core'
-        # Added and removed lines for each file. A file that is not text has none.
-        for line in git(self.repo, 'diff', '--numstat', '--no-renames', f'{self.trunk}...{tip}').splitlines():
-            _, removed, file = line.split('\t')
-            if plant.matching(file, self.config.get('tests', [])):
-                if removed != '0':
-                    return f'it changes an existing test, {file}'
-            elif not plant.matching(file, (*WORDS, *(p for rule in self.config.get('plant', []) for p in rule['files']))):
-                return f'no planted bug can test {file}'
-        return None
+    def touches_core(self, files):
+        return any(plant.matching(file, (*ALWAYS_CORE, *self.config.get('core', []))) for file in files)
 
     def is_core(self, tip):
-        files = git(self.repo, 'diff', '--name-only', '--no-renames', f'{self.trunk}...{tip}').splitlines()
-        patterns = [pattern.lower() for pattern in (*ALWAYS_CORE, *self.config.get('core', []))]
-        return any(fnmatchcase(file.lower(), pattern) for file in files for pattern in patterns)
+        return self.touches_core(plant.changed(self.repo, git(self.repo, 'merge-base', self.trunk, tip), tip))
+
+    def needs_review(self, base, tip):
+        """Why these changes can't prove themselves, or None."""
+        files = plant.changed(self.repo, base, tip)
+        if self.touches_core(files):
+            return 'it touches the core'
+        rules = [pattern for rule in self.config.get('plant', []) for pattern in rule['files']]
+        for file, how in files.items():
+            if plant.matching(file, self.config.get('tests', [])):
+                blocks = plant.added(self.repo, base, tip, file)
+                grown = how == 'edited' and plant.diff(self.repo, '--numstat', base, tip, '--', f':(literal){file}').split('\t')[1] == '0'
+                whole = all(GROWS.match(next((line for line in new if line.strip()), '#')) for _, new in blocks)
+                if how != 'added' and not (grown and whole) or any(SWITCH.search(line) for _, new in blocks for line in new):
+                    return f'it changes what existing tests check, {file}'
+            elif plant.matching(file, WORDS):
+                continue
+            elif how not in ('added', 'edited'):
+                return f'{file} {how}'
+            elif not plant.matching(file, rules):
+                return f'no planted bug can test {file}'
+        return None
 
     def next_batch(self, waiting):
         """Up to BATCH branches from the front. One that touches the core, or has to prove itself, goes alone."""
@@ -270,13 +280,18 @@ class Landing:
             log = Path(tempfile.mkstemp(dir=self.folder, prefix=f'plant-{commit[:12]}-', suffix='.log')[1])
             problem = run_step(tree, {**{key: rule[key] for key in ('cwd', 'timeout') if key in rule}, 'run': words}, log)
             return problem, log.read_text(encoding='utf-8', errors='replace')
-        rules = self.config.get('plant', [])
-        for rule in rules:
-            if run(rule['run'], rule)[0]:
-                return f'{" ".join(rule["run"])} fails before anything was planted'
-        caught, missed = plant.plant(tree, plant.added(self.repo, self.trunk, commit), rules, commit, run)
-        if missed:
-            return f'its tests miss {len(missed)} of {caught + len(missed)} planted bugs. Test these, or have it reviewed:\n  ' + '\n  '.join(missed)
+        # Replaying can change what a branch does, so the question is asked again of what would really land.
+        reason = self.needs_review(self.trunk, commit)
+        if reason:
+            return f'nobody has reviewed it, and on the trunk {reason}'
+        aside = (*WORDS, *self.config.get('tests', []))
+        lines = {file: [at + i for at, new in plant.added(self.repo, self.trunk, commit, file) for i in range(len(new))]
+                 for file in plant.changed(self.repo, self.trunk, commit) if not plant.matching(file, aside)}
+        # A file that only loses lines has nothing to plant in. The suites have answered for it.
+        lines = {file: at for file, at in lines.items() if at}
+        caught, faults = plant.plant(tree, lines, self.config.get('plant', []), commit, run)
+        if faults:
+            return f'its tests catch {caught} planted bugs, but not all. Test these, or have it reviewed:\n  ' + '\n  '.join(faults)
         return None
 
     def publish(self, batch, commit):
@@ -310,7 +325,7 @@ class Landing:
                 if self.landed:
                     self.load()
                 tip = items[0][1]
-                reason = None if tip in self.passed or self.bootstrap else self.needs_review(tip)
+                reason = None if tip in self.passed or self.bootstrap else self.needs_review(git(self.repo, 'merge-base', self.trunk, tip), tip)
                 if reason or self.bootstrap and tip not in self.passed:
                     self.bounced.append((items.pop(0)[0], f'nobody has reviewed {tip[:9]}, and {reason or "it brings its own gate"}'))
                     continue
