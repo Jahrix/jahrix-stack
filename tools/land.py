@@ -30,9 +30,6 @@ CONFIG = '.agents/land.json'
 BATCH = 3
 ALWAYS_CORE = (CONFIG, '.github/*')
 WORDS = ('*.md', '*.txt', '*.png', '*.jpg')  # nothing in them runs
-# An existing test file may only grow by whole tests and helpers. Anything put inside a test could switch it off.
-GROWS = re.compile(r'\s*(async )?(def |class |fn |it\(|test\(|describe\(|function |const |import |from |use |mod |#\[(test|cfg)|@Test|public |private |static |//|/\*|#)')
-SWITCH = re.compile(r'(?i)\b(x?(it|test|describe)\.(skip|only|todo|fails)|xit|xdescribe|skip\w*|xfail|ignore|disabled|expectedFailure)\b')
 
 
 class Refused(Exception):
@@ -104,7 +101,7 @@ def program(name, folder):
     return shutil.which(name)
 
 
-def run_step(tree, step, log):
+def run_step(tree, step, log, counts=None):
     """Output goes to the file itself, so a process the step leaves behind can't hold the gate up."""
     folder, words, limit = tree / step.get('cwd', '.'), ' '.join(step['run']), step.get('timeout', 1800)
     found = program(step['run'][0], folder)
@@ -130,6 +127,8 @@ def run_step(tree, step, log):
         ran = sum(int(number) for number in re.findall(step['count'], text) if number.isdecimal())
         if ran < step['min']:
             return f'{words} ran {ran} tests, at least {step["min"]} expected'
+        if counts is not None:
+            counts.append(ran)
     return None
 
 
@@ -197,11 +196,8 @@ class Landing:
         rules = [pattern for rule in self.config.get('plant', []) for pattern in rule['files']]
         for file, how in files.items():
             if plant.matching(file, self.config.get('tests', [])):
-                blocks = plant.added(self.repo, base, tip, file)
-                grown = how == 'edited' and plant.diff(self.repo, '--numstat', base, tip, '--', f':(literal){file}').split('\t')[1] == '0'
-                whole = all(GROWS.match(next((line for line in new if line.strip()), '#')) for _, new in blocks)
-                if how != 'added' and not (grown and whole) or any(SWITCH.search(line) for _, new in blocks for line in new):
-                    return f'it changes what existing tests check, {file}'
+                if how != 'added':
+                    return f'it changes an existing test, {file}. New tests go in a new file'
             elif plant.matching(file, WORDS):
                 continue
             elif how not in ('added', 'edited'):
@@ -264,15 +260,29 @@ class Landing:
     def gate(self, tree, commit):
         if (tree / '.gitmodules').exists():
             git(tree, 'submodule', 'update', '-q', '--init', '--recursive')
+        counts = []
         for number, step in enumerate(self.config['gate'], 1):
             # A log for each step and run: nothing left over from another one can add to its count.
             log = Path(tempfile.mkstemp(dir=self.folder, prefix=f'gate-{commit[:12]}-{number}-', suffix='.log')[1])
-            problem = run_step(tree, step, log)
+            problem = run_step(tree, step, log, counts)
             if problem:
                 return problem
         if git(tree, 'rev-parse', 'HEAD') != commit or git(tree, 'status', '--porcelain', '--untracked-files=no'):
             return 'the gate changed the files it was testing'
+        (self.folder / f'counts-{commit}.json').write_text(json.dumps(counts), encoding='utf-8')
         return None
+
+    def counts(self, tree, commit):
+        """How many tests each suite ran on a commit. Runs them if nobody has."""
+        file = self.folder / f'counts-{commit}.json'
+        if not file.exists():
+            back = git(tree, 'rev-parse', 'HEAD')
+            git(tree, 'checkout', '-q', '--detach', commit, config=PLAIN)
+            problem = self.gate(tree, commit)
+            git(tree, 'checkout', '-q', '--detach', back, config=PLAIN)
+            if problem:
+                raise Refused(f'the trunk fails its own gate at {commit[:9]}: {problem}')
+        return json.loads(file.read_text(encoding='utf-8'))
 
     def prove(self, tree, commit):
         """Bugs in the new lines, one at a time. The tests have to notice each of them."""
@@ -284,6 +294,10 @@ class Landing:
         reason = self.needs_review(self.trunk, commit)
         if reason:
             return f'nobody has reviewed it, and on the trunk {reason}'
+        # Tests can also live beside the code, or be switched off from somewhere else. Either way fewer of them run.
+        before, now = self.counts(tree, self.trunk), self.counts(tree, commit)
+        if any(new < old for old, new in zip(before, now)):
+            return f'nobody has reviewed it, and it runs fewer tests than the trunk: {now} instead of {before}'
         aside = (*WORDS, *self.config.get('tests', []))
         lines = {file: [at + i for at, new in plant.added(self.repo, self.trunk, commit, file) for i in range(len(new))]
                  for file in plant.changed(self.repo, self.trunk, commit) if not plant.matching(file, aside)}

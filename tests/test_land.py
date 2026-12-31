@@ -336,7 +336,7 @@ class Land(unittest.TestCase):
     def test_what_a_planted_bug_cannot_answer_for_needs_a_review(self):
         self.proving()
         old = 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n'
-        for name, files, why in (('softer', {'spec/test_old.py': old}, 'changes what existing tests check'), ('core', {'app/core.py': 'A = 1\n'}, 'touches the core'),
+        for name, files, why in (('softer', {'spec/test_old.py': old}, 'changes an existing test'), ('core', {'app/core.py': 'A = 1\n'}, 'touches the core'),
                                  ('other', {'app/run.sh': 'rm x\n'}, 'no planted bug can test app/run.sh')):
             with self.subTest(name):
                 self.branch(name, files, reviewed=False)
@@ -346,7 +346,33 @@ class Land(unittest.TestCase):
         self.proving()
         text = (self.repo / 'spec/test_old.py').read_text(encoding='utf-8')
         self.branch('off', {'spec/test_old.py': text.replace('class T', 'import os\nif os: raise unittest.SkipTest("later")\nclass T')}, reviewed=False)
-        self.refuses('off', saying='changes what existing tests check')
+        self.refuses('off', saying='changes an existing test')
+
+    def test_nothing_put_into_an_old_test_file_lands_unseen(self):
+        """Two ways the second review got past a rule that tried to tell harmless additions from others."""
+        self.proving()
+        old = (self.repo / 'spec/test_old.py').read_text(encoding='utf-8')
+        for name, text in (('return', old.replace('        self.assert', '        # early\n        return\n        self.assert')),
+                           ('twin', old + '    def test_a(self):\n        pass\n')):
+            with self.subTest(name):
+                self.branch(name, {'spec/test_old.py': text}, reviewed=False)
+                self.refuses(name, saying='New tests go in a new file')
+
+    def test_a_branch_that_runs_fewer_tests_than_the_trunk_needs_a_review(self):
+        self.proving()
+        for name in 'xy':
+            self.write(f'app/{name}.py', 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n')
+        self.write('spec/test_all.py', 'import sys\nsys.path.insert(0, "app")\nfrom x import T as X\nfrom y import T as Y\n')
+        self.commit('tests beside the code')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        self.branch('fewer', {'app/y.py': 'import unittest\nclass T(unittest.TestCase):\n    pass\n'}, reviewed=False)
+        self.refuses('fewer', saying='fewer tests than the trunk: [2] instead of [3]')
+
+    def test_words_like_ignore_in_a_new_test_are_fine(self):
+        self.proving()
+        good = self.spec(('18, True', True), ('17, True', False), ('18, False', False)) + '        self.assertNotEqual("ignore", "skip")\n'
+        self.branch('good', {'app/adult.py': self.ADULT, 'spec/test_adult.py': good}, reviewed=False)
+        self.assertEqual(self.land('good'), 0, self.out.getvalue())
 
     def test_the_first_gate_needs_a_review(self):
         git(self.repo, 'rm', '-q', land.CONFIG)
