@@ -342,6 +342,12 @@ class Land(unittest.TestCase):
                 self.branch(name, files, reviewed=False)
                 self.refuses(name, saying=why)
 
+    def test_a_line_that_switches_a_whole_test_file_off_needs_a_review(self):
+        self.proving()
+        text = (self.repo / 'spec/test_old.py').read_text(encoding='utf-8')
+        self.branch('off', {'spec/test_old.py': text.replace('class T', 'import os\nif os: raise unittest.SkipTest("later")\nclass T')}, reviewed=False)
+        self.refuses('off', saying='changes what existing tests check')
+
     def test_the_first_gate_needs_a_review(self):
         git(self.repo, 'rm', '-q', land.CONFIG)
         self.commit('none')
