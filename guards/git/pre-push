@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""The trunk moves through tools/land.py, and never backwards. Real Git facts, so it holds for every agent and every shell.
+
+A repository whose trunk has .agents/land.json takes a push to its trunk only while a landing holds the repository's lock and has
+gated that exact commit. Other repositories keep plain pushes, but no rewound or deleted trunk. JAH_OK=1 only when Jah asked.
+"""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ZERO = re.compile("0+$")
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def ours(url):
+    root = git("rev-parse", "--show-toplevel").stdout.strip()
+    return "Jahrix/" in url or "aurelia-works/" in url or any(os.path.exists(os.path.join(root, p)) for p in ("AGENTS.md", "CLAUDE.md", ".agents"))
+
+
+def trunk_of(remote):
+    head = git("symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD").stdout.strip()
+    return {"refs/heads/" + head.split("/", 3)[3]} if head else {"refs/heads/main", "refs/heads/master"}
+
+
+def landing(commit):
+    """land.py holds the lock for as long as it lives, and leaves a log for every step it ran on a commit."""
+    folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()) / "land"
+    if not any(log.stat().st_size for log in folder.glob(f"gate-{commit[:12]}-*.log")):
+        return False
+    with (folder / "lock").open("a+b") as file:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
+
+
+def refusal(line, trunk):
+    _, commit, ref, before = line.split()
+    if ref not in trunk:
+        return None
+    if ZERO.match(commit):
+        return "this deletes the trunk"
+    if ZERO.match(before):
+        return None
+    if git("cat-file", "-e", before).returncode:
+        return "the trunk has commits this checkout has not fetched"
+    if git("merge-base", "--is-ancestor", before, commit).returncode:
+        return "this rewinds the trunk"
+    if git("cat-file", "-e", f"{before}:.agents/land.json").returncode == 0 and not landing(commit):
+        return ("this repository lands through its gate: python ~/.local/share/jahrix-stack/intent-first/tools/land.py "
+                "run . BRANCH --push")
+    return None
+
+
+def main():
+    if os.environ.get("SKIP_HOOKS") == "1" or os.environ.get("JAH_OK") == "1" or not ours(sys.argv[2]):
+        return 0
+    trunk = trunk_of(sys.argv[1])
+    for line in sys.stdin.read().splitlines():
+        why = refusal(line, trunk)
+        if why:
+            print(f"Blocked: {why}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

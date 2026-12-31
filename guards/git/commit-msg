@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Conventional commit title, sane length, and the no-slop check."""
+import os
+import re
+import subprocess
+import sys
+
+TITLE = re.compile(r"^(feat|fix|perf|refactor|test|ci|chore|docs|build|revert)(\([a-z0-9._/-]+\))?!?: \S.{8,}$")
+ALLOWED = re.compile(r"^(Merge |Revert |fixup! |squash! |amend! )")
+
+
+def skip_repo() -> bool:
+    """Only police Jah's repos, or repos that opt in with AGENTS.md, CLAUDE.md or .agents/."""
+    if os.environ.get("SKIP_HOOKS") == "1":
+        return True
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode != 0:
+        return True
+    url = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True).stdout
+    if "Jahrix/" in url or "aurelia-works/" in url:
+        return False
+    return not any(os.path.exists(os.path.join(top.stdout.strip(), p)) for p in ("AGENTS.md", "CLAUDE.md", ".agents"))
+
+
+def main() -> int:
+    if skip_repo():
+        return 0
+    path = sys.argv[1]
+    raw = open(path, encoding="utf-8").read()
+    lines = [line for line in raw.splitlines() if not line.lstrip().startswith("#")]
+    message = "\n".join(lines).strip()
+    subject = message.splitlines()[0] if message else ""
+
+    if not subject:
+        print("Blocked: empty commit message.", file=sys.stderr)
+        return 1
+    if ALLOWED.match(subject):
+        return 0
+    if not TITLE.match(subject):
+        print("Blocked: use `type(scope): what now works`, e.g. `fix(web): new threads no longer spike CPU`.", file=sys.stderr)
+        print(f"Got: {subject}", file=sys.stderr)
+        return 1
+    if len(subject) > 100:
+        print(f"Blocked: subject is {len(subject)} chars. Keep it under 100.", file=sys.stderr)
+        return 1
+
+    check = os.path.expanduser("~/.agents/skills/no-slop/slop_check.py")
+    if os.path.exists(check):
+        run = subprocess.run([sys.executable, check], input=message, text=True, capture_output=True)
+        if run.returncode != 0:
+            print("Blocked: this message reads like AI writing (skill no-slop):", file=sys.stderr)
+            print(run.stdout.strip() or run.stderr.strip(), file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

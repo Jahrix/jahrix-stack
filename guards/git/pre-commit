@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Block build output, caches, huge blobs, obvious secrets, and a commit whose only code change is a deleted test."""
+import os
+import re
+import subprocess
+import sys
+
+BAD_PATH = re.compile(
+    r"(^|/)(node_modules|\.gradle|DerivedData|\.venv|__pycache__|checkpoints|training[-_]?data)/"
+    r"|(^|/)(build|target|dist|release-jars|renders|logs)/"
+    r"|\.(ckpt|safetensors|pt|bin|mov|mp4|m4a|wav|zip)$"
+)
+SECRETS = [
+    ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
+    ("GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}")),
+    ("Anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
+    ("OpenAI key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
+    ("Slack token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("Google API key", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+    ("private key", re.compile(r"-----BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY-----")),
+]
+TEST = re.compile(r"(^|/)(src/test|src/ataTest|tests?|__tests__|gametest)/|(Test|Tests|IT)\.(java|kt)$|(^|/)test_[^/]*\.py$|\.(test|spec)\.\w+$")
+WORDS = re.compile(r"\.(md|txt|png|jpg)$")
+MAX_BYTES = 50 * 1024 * 1024
+
+
+def git(*args):
+    return subprocess.run(["git", *args], check=False, capture_output=True)
+
+
+def skip_repo() -> bool:
+    """Only police Jah's repos, or repos that opt in with AGENTS.md, CLAUDE.md or .agents/."""
+    if os.environ.get("SKIP_HOOKS") == "1":
+        return True
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return True
+    root = top.stdout.decode().strip()
+    url = git("config", "--get", "remote.origin.url").stdout.decode()
+    if "Jahrix/" in url or "aurelia-works/" in url:
+        return False
+    return not any(os.path.exists(os.path.join(root, p)) for p in ("AGENTS.md", "CLAUDE.md", ".agents"))
+
+
+def main() -> int:
+    if skip_repo():
+        return 0
+    # A test may go together with the code it tests. The landing gate sends any removed test to a reviewer.
+    changes = git("diff", "--cached", "--name-status", "--find-renames", "-z").stdout.decode("utf-8", "replace").split("\0")
+    gone, code = [], False
+    while changes and changes[0]:
+        kind, name = changes.pop(0), changes.pop(0)
+        if kind[0] in "RC":
+            name = changes.pop(0)
+        if kind == "D" and TEST.search(name):
+            gone.append(name)
+        elif not TEST.search(name) and not WORDS.search(name):
+            code = True
+    if gone and not code and os.environ.get("JAH_OK") != "1":
+        print("Blocked: this only deletes tests: " + ", ".join(gone[:5]), file=sys.stderr)
+        print("Never remove a test to get a green run. JAH_OK=1 only when Jah asked.", file=sys.stderr)
+        return 1
+
+    out = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").stdout
+    files = [f.decode("utf-8", "replace") for f in out.split(b"\0") if f]
+    if not files:
+        return 0
+
+    blocked = [f for f in files if BAD_PATH.search(f)]
+    if blocked:
+        print("Blocked: staged build output, caches or large data:", file=sys.stderr)
+        for f in blocked[:10]:
+            print(f"  {f}", file=sys.stderr)
+        print("Unstage it: git restore --staged <path>. SKIP_HOOKS=1 only when Jah asked.", file=sys.stderr)
+        return 1
+
+    names = b"".join(b":" + f.encode() + b"\0" for f in files)
+    sizes = subprocess.run(["git", "cat-file", "--batch-check=%(objectsize)", "-z"], input=names, capture_output=True).stdout
+    for f, size in zip(files, sizes.split()):
+        if size.isdigit() and int(size) > MAX_BYTES:
+            print(f"Blocked: {f} is {int(size) // 1048576} MB staged. Use Git LFS or keep it out.", file=sys.stderr)
+            return 1
+
+    diff = git("diff", "--cached", "-U0", "--no-color").stdout.decode("utf-8", "replace")
+    added = "\n".join(line for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
+    for name, pattern in SECRETS:
+        if pattern.search(added):
+            print(f"Blocked: staged diff looks like a secret ({name}).", file=sys.stderr)
+            print("Remove it and rotate the credential. SKIP_HOOKS=1 only when Jah asked.", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
