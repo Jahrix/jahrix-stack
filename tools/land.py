@@ -1,10 +1,14 @@
-"""Land reviewed branches on a repository's trunk without pull requests. One writer, the exact commit is tested, closed on any doubt.
+"""Land branches on a repository's trunk without pull requests. One writer, the exact commit is tested, closed on any doubt.
+
+A branch needs no reviewer when it proves itself: it leaves the core and existing tests alone, and its tests catch every bug that
+plant.py puts into its new lines. Anything else needs a PASS from somebody other than the builder.
 
   land.py verdict REPO BRANCH PASS|FAIL --builder WHO --reviewer WHO --evidence FILE
   land.py run REPO BRANCH [BRANCH ...] [--push] [--bootstrap]
 
 The gate is .agents/land.json as it stands on the trunk, so a branch cannot loosen the gate it has to pass:
-  {"trunk": "main", "core": [".github/*"], "gate": [{"run": ["npm", "test"], "count": "pass (\\d+)", "min": 11, "cwd": "web"}]}
+  {"trunk": "main", "core": [".github/*"], "gate": [{"run": ["npm", "test"], "count": "pass (\\d+)", "min": 11, "cwd": "web"}],
+   "tests": ["tests/*"], "plant": [{"files": ["src/*.ts"], "run": ["npm", "test"], "cwd": "web", "invalid": "error TS"}]}
 "count" finds how many tests ran. A step that ran fewer than "min" fails, so a gate that did nothing is never green.
 The gate runs the branch's own code, which could print any number. Whether tests were removed or faked is for the reviewer to see.
 """
@@ -21,9 +25,12 @@ import sys
 import tempfile
 import time
 
+import plant
+
 CONFIG = '.agents/land.json'
 BATCH = 3
 ALWAYS_CORE = (CONFIG, '.github/*')
+WORDS = ('*.md', '*.txt', '*.png', '*.jpg')  # nothing in them runs
 
 
 class Refused(Exception):
@@ -51,8 +58,12 @@ def parse_config(raw):
     try:
         config = json.loads(raw)
         trunk, steps, core = config['trunk'], config['gate'], config.get('core', [])
-        ok = (set(config) <= {'trunk', 'gate', 'core'} and isinstance(trunk, str) and trunk and isinstance(steps, list)
-              and isinstance(core, list) and all(isinstance(p, str) for p in core))
+        tests, plants = config.get('tests', []), config.get('plant', [])
+        ok = (set(config) <= {'trunk', 'gate', 'core', 'tests', 'plant'} and isinstance(trunk, str) and trunk and isinstance(steps, list)
+              and isinstance(core, list) and isinstance(tests, list) and all(isinstance(p, str) for p in (*core, *tests)))
+        for rule in plants:
+            ok = ok and {'files', 'run'} <= set(rule) <= {'files', 'run', 'cwd', 'invalid', 'most', 'timeout'} and bool(rule['files'])
+            ok = ok and all(isinstance(word, str) for word in (*rule['files'], *rule['run'])) and re.compile(rule.get('invalid', '')) is not None
         for step in steps:
             ok = ok and set(step) <= {'run', 'count', 'min', 'cwd', 'timeout'} and bool(step['run'])
             ok = ok and all(isinstance(word, str) for word in step['run']) and ('count' in step) == ('min' in step)
@@ -133,7 +144,7 @@ class Landing:
     def __init__(self, repo, remote, push, bootstrap):
         self.repo, self.remote, self.push, self.bootstrap = Path(repo).resolve(), remote, push, bootstrap
         self.folder = state(self.repo)
-        self.landed, self.bounced = [], []
+        self.landed, self.bounced, self.passed = [], [], set()
         self.config = self.trunk = self.name = None
 
     def refresh(self):
@@ -160,14 +171,29 @@ class Landing:
         tip = git(self.repo, 'rev-parse', '--verify', f'{branch}^{{commit}}')
         file = self.folder / f'verdict-{tip}.json'
         if not file.exists():
-            raise Refused(f'{branch}: nobody has reviewed {tip[:9]}')
+            return tip
         try:
             result = json.loads(file.read_text(encoding='utf-8'))['result']
         except (KeyError, TypeError, ValueError):
             result = 'nothing readable'
         if result != 'PASS':
             raise Refused(f'{branch}: the review of {tip[:9]} says {result}')
+        self.passed.add(tip)
         return tip
+
+    def needs_review(self, tip):
+        """Why this branch can't prove itself, or None."""
+        if self.is_core(tip):
+            return 'it touches the core'
+        # Added and removed lines for each file. A file that is not text has none.
+        for line in git(self.repo, 'diff', '--numstat', '--no-renames', f'{self.trunk}...{tip}').splitlines():
+            _, removed, file = line.split('\t')
+            if plant.matching(file, self.config.get('tests', [])):
+                if removed != '0':
+                    return f'it changes an existing test, {file}'
+            elif not plant.matching(file, (*WORDS, *(p for rule in self.config.get('plant', []) for p in rule['files']))):
+                return f'no planted bug can test {file}'
+        return None
 
     def is_core(self, tip):
         files = git(self.repo, 'diff', '--name-only', '--no-renames', f'{self.trunk}...{tip}').splitlines()
@@ -175,8 +201,8 @@ class Landing:
         return any(fnmatchcase(file.lower(), pattern) for file in files for pattern in patterns)
 
     def next_batch(self, waiting):
-        """Up to BATCH branches from the front. One that touches the core goes alone."""
-        alone = [self.is_core(tip) for _, tip in waiting[:BATCH]]
+        """Up to BATCH branches from the front. One that touches the core, or has to prove itself, goes alone."""
+        alone = [tip not in self.passed or self.is_core(tip) for _, tip in waiting[:BATCH]]
         return waiting[:1] if alone[0] else waiting[:(alone + [True]).index(True)]
 
     def land(self, batch):
@@ -188,6 +214,8 @@ class Landing:
                 kept, later = self.stack(tree, batch)
                 commit = git(tree, 'rev-parse', 'HEAD')
                 problem = self.gate(tree, commit) if kept else None
+                if kept and not problem and kept[0][1] not in self.passed:
+                    problem = self.prove(tree, commit)
             finally:
                 git(self.repo, 'worktree', 'remove', '--force', str(tree), check=False)
         if not kept:
@@ -236,6 +264,21 @@ class Landing:
             return 'the gate changed the files it was testing'
         return None
 
+    def prove(self, tree, commit):
+        """Bugs in the new lines, one at a time. The tests have to notice each of them."""
+        def run(words, rule):
+            log = Path(tempfile.mkstemp(dir=self.folder, prefix=f'plant-{commit[:12]}-', suffix='.log')[1])
+            problem = run_step(tree, {**{key: rule[key] for key in ('cwd', 'timeout') if key in rule}, 'run': words}, log)
+            return problem, log.read_text(encoding='utf-8', errors='replace')
+        rules = self.config.get('plant', [])
+        for rule in rules:
+            if run(rule['run'], rule)[0]:
+                return f'{" ".join(rule["run"])} fails before anything was planted'
+        caught, missed = plant.plant(tree, plant.added(self.repo, self.trunk, commit), rules, commit, run)
+        if missed:
+            return f'its tests miss {len(missed)} of {caught + len(missed)} planted bugs. Test these, or have it reviewed:\n  ' + '\n  '.join(missed)
+        return None
+
     def publish(self, batch, commit):
         names = [branch for branch, _ in batch]
         if not self.push:
@@ -266,6 +309,11 @@ class Landing:
             while items:
                 if self.landed:
                     self.load()
+                tip = items[0][1]
+                reason = None if tip in self.passed or self.bootstrap else self.needs_review(tip)
+                if reason or self.bootstrap and tip not in self.passed:
+                    self.bounced.append((items.pop(0)[0], f'nobody has reviewed {tip[:9]}, and {reason or "it brings its own gate"}'))
+                    continue
                 batch = self.next_batch(items)
                 self.land(batch)
                 items = items[len(batch):]

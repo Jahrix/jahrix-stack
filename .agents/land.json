@@ -1,8 +1,14 @@
 {
   "trunk": "main",
-  "core": ["tools/land.py", "tests/test_land.py", "tools/install_windows.py", "skills/intent-first/scripts/*"],
+  "core": ["tools/land.py", "tools/plant.py", "tools/install_windows.py", "tests/test_land.py", "tests/test_plant.py", "skills/intent-first/scripts/*", "skills/*/SKILL.md"],
+  "tests": ["tests/*", "skills/*/tests/*"],
   "gate": [
     {"run": ["python", "-m", "unittest", "discover", "-s", "skills/babysit-pr/tests"], "count": "Ran (\\d+) tests", "min": 3, "timeout": 120},
-    {"run": ["python", "-m", "unittest", "discover", "-s", "tests"], "count": "Ran (\\d+) tests", "min": 60, "timeout": 900}
+    {"run": ["python", "-m", "unittest", "discover", "-s", "tests"], "count": "Ran (\\d+) tests", "min": 72, "timeout": 900}
+  ],
+  "plant": [
+    {"files": ["skills/megacook/scripts/*"], "run": ["python", "-m", "unittest", "tests.test_megacook_plan", "tests.test_megacook_inventory", "tests.test_megacook_evidence"], "timeout": 120},
+    {"files": ["skills/babysit-pr/scripts/*"], "run": ["python", "-m", "unittest", "discover", "-s", "skills/babysit-pr/tests"], "timeout": 60},
+    {"files": ["tools/bench.py", "tools/compare.py", "tools/audit.py"], "run": ["python", "-m", "unittest", "tests.test_bench"], "timeout": 120}
   ]
 }

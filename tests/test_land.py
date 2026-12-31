@@ -303,6 +303,54 @@ class Land(unittest.TestCase):
         self.assertEqual(self.land('a', 'b'), 0, self.out.getvalue())
         self.assertEqual(self.out.getvalue().count('landed:'), 2)
 
+    def proving(self):
+        """A repository whose own tests can answer for app/*.py."""
+        gate = {'run': [sys.executable, '-m', 'unittest', 'discover', '-s', 'spec'], 'count': r'Ran (\d+) test', 'min': 1, 'timeout': 60}
+        self.write('spec/test_old.py', 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n')
+        self.write('app/old.py', 'OLD = 1\n')
+        self.write(land.CONFIG, json.dumps({'trunk': 'main', 'core': ['app/core*'], 'tests': ['spec/*'], 'gate': [gate],
+                                            'plant': [{'files': ['app/*.py'], 'run': gate['run']}]}))
+        self.commit('proving')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+
+    ADULT = 'def adult(age, member):\n    return age >= 18 and member\n'
+
+    def spec(self, *cases):
+        return ('import sys, unittest\nsys.path.insert(0, "app")\nfrom adult import adult\nclass A(unittest.TestCase):\n    def test_a(self):\n'
+                + ''.join(f'        self.assertIs(adult({case}), {want})\n' for case, want in cases))
+
+    def test_a_branch_whose_tests_catch_every_planted_bug_lands_without_a_review(self):
+        self.proving()
+        good = self.spec(('18, True', True), ('17, True', False), ('18, False', False))
+        self.branch('good', {'app/adult.py': self.ADULT, 'spec/test_adult.py': good, 'notes.md': 'x'}, reviewed=False)
+        self.assertEqual(self.land('good'), 0, self.out.getvalue())
+
+    def test_a_branch_whose_tests_notice_nothing_goes_back_and_is_told_why(self):
+        self.proving()
+        self.branch('weak', {'app/adult.py': self.ADULT, 'spec/test_adult.py': self.spec(('18, True', True))}, reviewed=False)
+        self.refuses('weak', saying='its tests miss 1 of 2 planted bugs')
+        self.assertIn('app/adult.py:2 still passes with `return age >= 18 or member`', self.out.getvalue())
+        self.review('weak')
+        self.assertEqual(self.land('weak'), 0, self.out.getvalue())
+
+    def test_what_a_planted_bug_cannot_answer_for_needs_a_review(self):
+        self.proving()
+        old = 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n'
+        for name, files, why in (('softer', {'spec/test_old.py': old}, 'changes an existing test'), ('core', {'app/core.py': 'A = 1\n'}, 'touches the core'),
+                                 ('other', {'app/run.sh': 'rm x\n'}, 'no planted bug can test app/run.sh')):
+            with self.subTest(name):
+                self.branch(name, files, reviewed=False)
+                self.refuses(name, saying=why)
+
+    def test_the_first_gate_needs_a_review(self):
+        git(self.repo, 'rm', '-q', land.CONFIG)
+        self.commit('none')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        self.branch('gate', {land.CONFIG: json.dumps(self.config())}, reviewed=False)
+        self.refuses('gate', saying='brings its own gate', more=['--bootstrap'])
+        self.review('gate')
+        self.assertEqual(self.land('gate', more=['--bootstrap']), 0, self.out.getvalue())
+
     def test_a_conflict_goes_back(self):
         self.branch('a', {'src/same': 'one'})
         self.branch('b', {'src/same': 'two'})
