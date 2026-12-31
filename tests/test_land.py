@@ -15,8 +15,8 @@ import land
 # The gate of the fixture: fails when any file says "bug", or when "left" and "right" are both there.
 CHECK = '''import pathlib, sys
 files = [p for p in pathlib.Path("src").iterdir()]
-if any("bug" in p.read_text() for p in files) or {"left", "right"} <= {p.name for p in files}: sys.exit(1)
 print("ran", len(files))
+if any("bug" in p.read_text() for p in files) or {"left", "right"} <= {p.name for p in files}: sys.exit(1)
 '''
 
 
@@ -112,6 +112,8 @@ class Land(unittest.TestCase):
         self.refuses('a', saying='nobody has reviewed')
         self.review('a', result='FAIL')
         self.refuses('a', saying='says FAIL')
+        (land.state(self.repo) / f"verdict-{git(self.repo, 'rev-parse', 'a')}.json").write_text('{"res')
+        self.refuses('a', saying='nothing readable')
 
     def test_a_commit_after_the_review_voids_it(self):
         self.branch('a', {'src/a': 'ok'})
@@ -125,6 +127,7 @@ class Land(unittest.TestCase):
         self.branch('a', {'src/a': 'ok'}, reviewed=False)
         self.assertEqual(self.review('a', builder='Opus', reviewer='opus '), 2)
         self.assertEqual(self.review('a', evidence='looks good'), 2)
+        self.assertEqual(self.review('a', builder=' '), 2)
         self.refuses('a', saying='nobody has reviewed')
 
     def test_a_bad_branch_goes_back_and_the_others_land(self):
@@ -176,20 +179,97 @@ class Land(unittest.TestCase):
         self.assertEqual(self.land('a'), 2)
         self.assertEqual(self.files(), {'base', 'theirs'})
 
-    def test_one_writer_at_a_time_and_the_lock_goes_away(self):
+    def test_one_writer_at_a_time_and_a_crash_does_not_block_the_next(self):
         self.branch('a', {'src/a': 'ok'})
-        lock = land.state(self.repo) / 'lock'
-        lock.write_text('pid 1')
-        self.refuses('a', saying='another landing')
-        lock.unlink()
-        self.assertEqual(self.land('a'), 0)
-        self.assertFalse(lock.exists())
+        lock = land.state(self.repo)
+        with land.only_writer(lock):
+            self.refuses('a', saying='another landing')
+        code = f'import os, sys; sys.path.insert(0, {str(Path(land.__file__).parent)!r}); import land, pathlib; ' \
+               f'land.only_writer(pathlib.Path({str(lock)!r})).__enter__(); os._exit(9)'
+        self.assertEqual(subprocess.run([sys.executable, '-c', code]).returncode, 9)
+        self.assertEqual(self.land('a'), 0, self.out.getvalue())
+
+    def test_a_new_gate_counts_for_the_very_next_branch(self):
+        self.branch('strict', {land.CONFIG: json.dumps(self.config(min=3)), 'src/x': 'ok', 'src/y': 'ok'})
+        self.branch('fewer', {'other': 'ok'}, reviewed=False)
+        git(self.repo, 'checkout', '-q', 'fewer')
+        git(self.repo, 'rm', '-q', 'src/base')
+        self.commit('drops one')
+        git(self.repo, 'checkout', '-q', 'main')
+        self.review('fewer')
+        self.assertEqual(self.land('strict', 'fewer'), 1)
+        self.assertIn('ran 2 tests, at least 3', self.out.getvalue())
+        self.assertEqual(self.files(), {'base', 'x', 'y'})
+
+    def test_a_merge_commit_is_refused_instead_of_dropped(self):
+        self.branch('a', {'src/a': 'ok'})
+        self.branch('b', {'src/b': 'ok'})
+        git(self.repo, 'checkout', '-q', 'a')
+        git(self.repo, 'merge', '-q', '--no-ff', '-m', 'merge', 'b')
+        git(self.repo, 'checkout', '-q', 'main')
+        self.review('a')
+        self.refuses('a', saying='has a merge commit')
+
+    def test_a_good_branch_is_not_punished_for_clashing_with_a_bad_one(self):
+        self.branch('bad', {'src/same': 'bug'})
+        self.branch('good', {'src/same': 'ok'})
+        self.assertEqual(self.land('bad', 'good'), 1)
+        self.assertEqual(git(self.remote, 'show', 'main:src/same'), 'ok')
+
+    def test_a_trunk_that_was_taken_back_is_not_restored(self):
+        old = self.trunk()
+        self.write('src/mistake', 'ok')
+        self.commit('mistake')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        self.branch('a', {'src/a': 'ok'})
+        gate = land.Landing.gate
+
+        def reverted(landing, tree, commit):
+            git(self.remote, 'update-ref', 'refs/heads/main', old)
+            return gate(landing, tree, commit)
+        land.Landing.gate = reverted
+        self.addCleanup(setattr, land.Landing, 'gate', gate)
+        self.assertEqual(self.land('a'), 2)
+        self.assertEqual(self.trunk(), old)
+
+    def test_the_owners_signing_and_hooks_do_not_send_a_branch_back(self):
+        self.branch('a', {'src/a': 'ok'})
+        self.write('src/moved', 'ok')
+        self.commit('moved')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        git(self.repo, 'config', 'commit.gpgsign', 'true')
+        git(self.repo, 'config', 'gpg.program', 'no-such-signer')
+        self.assertEqual(self.land('a'), 0, self.out.getvalue())
+
+    def test_a_process_left_behind_does_not_hold_the_gate(self):
+        code = ('import subprocess, sys; subprocess.Popen([sys.executable, "-c", "import time; time.sleep(25)"]); print("ran 3")')
+        self.write(land.CONFIG, json.dumps(self.config(run=[sys.executable, '-c', code], timeout=15)))
+        self.commit('leaves one')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        self.branch('a', {'src/a': 'ok'})
+        self.assertEqual(self.land('a'), 0, self.out.getvalue())
+
+    def test_a_program_of_the_repository_is_found_in_the_tested_copy(self):
+        self.assertIsNone(land.program('gone/tool', self.root))
+        name = 'tool.cmd' if land.os.name == 'nt' else 'tool'
+        (self.root / 'bin').mkdir()
+        tool = self.root / 'bin' / name
+        tool.write_text('exit 0')
+        tool.chmod(0o755)
+        self.assertEqual(Path(land.program(f'bin/{name}', self.root)), tool.resolve())
+        self.assertIsNone(land.program(name, self.root / 'bin'))
+
+    def test_core_paths_match_in_any_case(self):
+        self.branch('a', {'src/a': 'ok'})
+        self.branch('b', {'src/CORE9': 'ok'})
+        self.assertEqual(self.land('a', 'b'), 0, self.out.getvalue())
+        self.assertEqual(self.out.getvalue().count('landed:'), 2)
 
     def test_a_conflict_goes_back(self):
         self.branch('a', {'src/same': 'one'})
         self.branch('b', {'src/same': 'two'})
         self.assertEqual(self.land('a', 'b'), 1)
-        self.assertIn('sent back: b: conflicts', self.out.getvalue())
+        self.assertIn('sent back: b: conflicts with the trunk', self.out.getvalue())
 
     def test_a_gate_that_edits_or_hangs_fails(self):
         for code, options, saying in (('open("check.py","a").write("#")', {}, 'changed the files'),
@@ -205,7 +285,8 @@ class Land(unittest.TestCase):
     def test_an_unusable_config_is_refused(self):
         for bad in ('{', '{}', '{"trunk":"main","gate":[]}', '{"trunk":"main","gate":[{"run":["true"]}]}',
                     '{"trunk":"main","gate":[{"run":["x"],"count":"ran","min":1}]}',
-                    '{"trunk":"main","gate":[{"run":["x"],"count":"(1)","min":0}]}'):
+                    '{"trunk":"main","gate":[{"run":["x"],"count":"(1)","min":0}]}',
+                    '{"trunk":"main","gate":[{"run":["x"],"count":"(1)","min":1,"timeout":"9"}]}'):
             with self.subTest(bad), self.assertRaises(land.Refused):
                 land.parse_config(bad)
 

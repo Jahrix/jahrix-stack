@@ -6,6 +6,7 @@
 The gate is .agents/land.json as it stands on the trunk, so a branch cannot loosen the gate it has to pass:
   {"trunk": "main", "core": [".github/*"], "gate": [{"run": ["npm", "test"], "count": "pass (\\d+)", "min": 11, "cwd": "web"}]}
 "count" finds how many tests ran. A step that ran fewer than "min" fails, so a gate that did nothing is never green.
+The gate runs the branch's own code, which could print any number. Whether tests were removed or faked is for the reviewer to see.
 """
 import argparse
 from contextlib import contextmanager
@@ -29,8 +30,12 @@ class Refused(Exception):
     """Nothing was pushed, and this says why."""
 
 
-def git(repo, *args, check=True):
-    done = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, encoding='utf-8', errors='replace')
+# Replaying commits must not depend on the owner's signing key or commit hooks. A push still runs their hook.
+PLAIN = ('-c', 'commit.gpgsign=false', '-c', f'core.hooksPath={os.devnull}')
+
+
+def git(repo, *args, check=True, config=()):
+    done = subprocess.run(['git', '-C', str(repo), *config, *args], capture_output=True, text=True, encoding='utf-8', errors='replace')
     if check and done.returncode:
         raise Refused(f'git {args[0]}: {(done.stderr or done.stdout).strip()[-400:]}')
     return done.stdout.strip() if check else done
@@ -51,6 +56,7 @@ def parse_config(raw):
         for step in steps:
             ok = ok and set(step) <= {'run', 'count', 'min', 'cwd', 'timeout'} and bool(step['run'])
             ok = ok and all(isinstance(word, str) for word in step['run']) and ('count' in step) == ('min' in step)
+            ok = ok and isinstance(step.get('cwd', '.'), str) and type(step.get('timeout', 1)) is int and step.get('timeout', 1) > 0
             if 'count' in step:
                 ok = ok and re.compile(step['count']).groups == 1 and type(step['min']) is int and step['min'] > 0
     except (KeyError, TypeError, ValueError, re.error) as error:
@@ -62,40 +68,55 @@ def parse_config(raw):
 
 @contextmanager
 def only_writer(folder):
-    lock = folder / 'lock'
-    try:
-        handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise Refused(f'another landing is running or was cut off: {lock} says {lock.read_text()!r}') from None
-    try:
-        os.write(handle, f'pid {os.getpid()}'.encode())
-        os.close(handle)
+    """The system holds this lock, so it ends with the process, also after a crash or a power cut."""
+    with (folder / 'lock').open('a+b') as file:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused('another landing is running') from None
         yield
-    finally:
-        lock.unlink()
+
+
+def program(name, folder):
+    """A path is the repository's own program. A plain name comes from PATH, never from whatever folder this was started in."""
+    if '/' in name or '\\' in name:
+        return shutil.which(str((folder / name).resolve()))
+    os.environ['NoDefaultCurrentDirectoryInExePath'] = '1'
+    return shutil.which(name)
 
 
 def run_step(tree, step, log):
-    program = shutil.which(step['run'][0])
-    if not program:
+    """Output goes to the file itself, so a process the step leaves behind can't hold the gate up."""
+    folder, words, limit = tree / step.get('cwd', '.'), ' '.join(step['run']), step.get('timeout', 1800)
+    found = program(step['run'][0], folder)
+    if not found:
         return f'{step["run"][0]} is not installed'
-    started = time.monotonic()
-    group = {} if os.name == 'nt' else {'start_new_session': True}
-    with subprocess.Popen([program, *step['run'][1:]], cwd=tree / step.get('cwd', '.'), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **group) as child:
+    with log.open('ab') as file:
+        file.write(f'$ {words}\n'.encode())
+        file.flush()
+        start = file.tell()
+        child = subprocess.Popen([found, *step['run'][1:]], cwd=folder, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT,
+                                 start_new_session=os.name != 'nt')
         try:
-            output = child.communicate(timeout=step.get('timeout', 1800))[0]
+            code = child.wait(limit)
         except subprocess.TimeoutExpired:
             stop(child)
-            return f'{" ".join(step["run"])} took longer than {step.get("timeout", 1800)} s'
-    text = output.decode('utf-8', 'replace')
-    log.write(f'$ {" ".join(step["run"])}\n{text}\nexit={child.returncode} {time.monotonic() - started:.1f}s\n')
-    if child.returncode:
-        return f'{" ".join(step["run"])} failed with {child.returncode}'
+            return f'{words} took longer than {limit} s'
+    if code:
+        return f'{words} failed with {code}'
     if 'count' in step:
-        ran = sum(int(number) for number in re.findall(step['count'], text))
+        with log.open('rb') as file:
+            file.seek(start)
+            text = file.read().decode('utf-8', 'replace')
+        ran = sum(int(number) for number in re.findall(step['count'], text) if number.isdecimal())
         if ran < step['min']:
-            return f'{" ".join(step["run"])} ran {ran} tests, at least {step["min"]} expected'
+            return f'{words} ran {ran} tests, at least {step["min"]} expected'
     return None
 
 
@@ -113,46 +134,45 @@ class Landing:
         self.repo, self.remote, self.push, self.bootstrap = Path(repo).resolve(), remote, push, bootstrap
         self.folder = state(self.repo)
         self.landed, self.bounced = [], []
-        self.config = self.trunk = None
+        self.config = self.trunk = self.name = None
 
     def refresh(self):
-        """Reads the trunk and its gate as they are on the remote now."""
-        name = self.config['trunk'] if self.config else self.default_branch()
-        git(self.repo, 'fetch', '-q', self.remote, f'refs/heads/{name}')
-        self.trunk = git(self.repo, 'rev-parse', 'FETCH_HEAD')
-        return name
-
-    def default_branch(self):
+        """Reads the trunk as it is on the remote now."""
         head = git(self.repo, 'ls-remote', '--symref', self.remote, 'HEAD')
         found = re.match(r'ref: refs/heads/(\S+)\s+HEAD', head)
         if not found:
             raise Refused('the remote does not name its trunk')
-        return found[1]
+        git(self.repo, 'fetch', '-q', self.remote, f'refs/heads/{found[1]}')
+        self.name, self.trunk = found[1], git(self.repo, 'rev-parse', 'FETCH_HEAD')
 
-    def load(self, first):
-        name = self.refresh()
+    def load(self, first=None):
+        """The gate as the trunk has it now. Read again after every landing, because a landing may have changed it."""
         shown = git(self.repo, 'show', f'{self.trunk}:{CONFIG}', check=False)
-        if shown.returncode and not self.bootstrap:
+        if shown.returncode and not first:
             raise Refused(f'the trunk has no {CONFIG}; land one first with --bootstrap')
-        if not shown.returncode and self.bootstrap:
+        if not shown.returncode and first:
             raise Refused(f'the trunk already has {CONFIG}; --bootstrap would let a branch choose its own gate')
-        self.config = parse_config(git(self.repo, 'show', f'{first}:{CONFIG}') if shown.returncode else shown.stdout)
-        if self.config['trunk'] != name:
-            raise Refused(f'{CONFIG} names {self.config["trunk"]}, the remote\'s trunk is {name}')
+        self.config = parse_config(git(self.repo, 'show', f'{first}:{CONFIG}') if first else shown.stdout)
+        if self.config['trunk'] != self.name:
+            raise Refused(f'{CONFIG} names {self.config["trunk"]}, the remote\'s trunk is {self.name}')
 
     def reviewed(self, branch):
         tip = git(self.repo, 'rev-parse', '--verify', f'{branch}^{{commit}}')
         file = self.folder / f'verdict-{tip}.json'
         if not file.exists():
             raise Refused(f'{branch}: nobody has reviewed {tip[:9]}')
-        verdict = json.loads(file.read_text(encoding='utf-8'))
-        if verdict['result'] != 'PASS':
-            raise Refused(f'{branch}: the review of {tip[:9]} says {verdict["result"]}')
+        try:
+            result = json.loads(file.read_text(encoding='utf-8'))['result']
+        except (KeyError, TypeError, ValueError):
+            result = 'nothing readable'
+        if result != 'PASS':
+            raise Refused(f'{branch}: the review of {tip[:9]} says {result}')
         return tip
 
     def is_core(self, tip):
         files = git(self.repo, 'diff', '--name-only', f'{self.trunk}...{tip}').splitlines()
-        return any(fnmatchcase(file, pattern) for file in files for pattern in (*ALWAYS_CORE, *self.config.get('core', [])))
+        patterns = [pattern.lower() for pattern in (*ALWAYS_CORE, *self.config.get('core', []))]
+        return any(fnmatchcase(file.lower(), pattern) for file in files for pattern in patterns)
 
     def batches(self, items):
         batch = []
@@ -176,14 +196,14 @@ class Landing:
             tree = Path(temp) / 'tree'
             git(self.repo, 'worktree', 'add', '-q', '--detach', str(tree), self.trunk)
             try:
-                kept = self.stack(tree, batch)
-                if not kept:
-                    return
+                kept, later = self.stack(tree, batch)
                 commit = git(tree, 'rev-parse', 'HEAD')
-                problem = self.gate(tree, commit)
+                problem = self.gate(tree, commit) if kept else None
             finally:
                 git(self.repo, 'worktree', 'remove', '--force', str(tree), check=False)
-        if problem is None:
+        if not kept:
+            pass
+        elif problem is None:
             self.publish(kept, commit)
         elif len(kept) == 1:
             self.bounced.append((kept[0][0], problem))
@@ -191,15 +211,20 @@ class Landing:
             middle = len(kept) // 2
             self.land(kept[:middle])
             self.land(kept[middle:])
+        for item in later:
+            self.land([item])
 
     def stack(self, tree, batch):
-        """Replays each branch's commits on top of the last. Every commit stays, merge commits do not."""
-        kept, top = [], self.trunk
+        """Replays each branch's commits on top of the last. One that only clashes with a branch before it gets a turn of its own."""
+        kept, later, top = [], [], self.trunk
         for branch, tip in batch:
-            git(tree, 'checkout', '-q', '--detach', tip)
-            if git(tree, 'rebase', '-q', top, check=False).returncode:
-                git(tree, 'rebase', '--abort', check=False)
-                self.bounced.append((branch, 'conflicts with the trunk or with a branch before it'))
+            git(tree, 'checkout', '-q', '--detach', tip, config=PLAIN)
+            if git(tree, 'rebase', '-q', top, check=False, config=PLAIN).returncode:
+                git(tree, 'rebase', '--abort', check=False, config=PLAIN)
+                if kept:
+                    later.append((branch, tip))
+                else:
+                    self.bounced.append((branch, 'conflicts with the trunk'))
                 continue
             now = git(tree, 'rev-parse', 'HEAD')
             if now == top:
@@ -207,15 +232,16 @@ class Landing:
                 continue
             kept.append((branch, tip))
             top = now
-        git(tree, 'checkout', '-q', '--detach', top)
-        return kept
+        git(tree, 'checkout', '-q', '--detach', top, config=PLAIN)
+        return kept, later
 
     def gate(self, tree, commit):
-        with (self.folder / f'gate-{commit[:12]}.log').open('a', encoding='utf-8') as log:
-            for step in self.config['gate']:
-                problem = run_step(tree, step, log)
-                if problem:
-                    return problem
+        if (tree / '.gitmodules').exists():
+            git(tree, 'submodule', 'update', '-q', '--init', '--recursive')
+        for step in self.config['gate']:
+            problem = run_step(tree, step, self.folder / f'gate-{commit[:12]}.log')
+            if problem:
+                return problem
         if git(tree, 'rev-parse', 'HEAD') != commit or git(tree, 'status', '--porcelain', '--untracked-files=no'):
             return 'the gate changed the files it was testing'
         return None
@@ -226,9 +252,10 @@ class Landing:
             self.landed.append((names, commit, 'would land'))
             self.trunk = commit
             return
-        # Without force: if anyone moved the trunk meanwhile, git refuses and nothing untested lands.
-        git(self.repo, 'push', '-q', self.remote, f'{commit}:refs/heads/{self.config["trunk"]}')
-        if git(self.repo, 'ls-remote', self.remote, f'refs/heads/{self.config["trunk"]}').split('\t')[0] != commit:
+        # The lease names the commit this was built on: if the trunk moved at all, forward or back, git refuses.
+        where = f'refs/heads/{self.name}'
+        git(self.repo, 'push', '-q', f'--force-with-lease={where}:{self.trunk}', self.remote, f'{commit}:{where}')
+        if git(self.repo, 'ls-remote', self.remote, where).split('\t')[0] != commit:
             raise Refused(f'the trunk is not at {commit[:9]} after the push; look before landing more')
         self.landed.append((names, commit, 'landed'))
         self.trunk = commit
@@ -237,17 +264,24 @@ class Landing:
 
     def run(self, branches):
         with only_writer(self.folder):
+            git(self.repo, 'worktree', 'prune')
             items = [(branch, self.reviewed(branch)) for branch in branches]
             if self.bootstrap and len(items) != 1:
                 raise Refused('--bootstrap lands one branch')
-            self.load(items[0][1])
+            self.refresh()
+            for branch, tip in items:
+                if git(self.repo, 'rev-list', '--merges', f'{self.trunk}..{tip}'):
+                    raise Refused(f'{branch} has a merge commit, which replaying would drop; make it a straight line, then review it again')
+            self.load(items[0][1] if self.bootstrap else None)
             for batch in list(self.batches(items)):
+                if self.landed:
+                    self.load()
                 self.land(batch)
 
 
 def record(args):
-    if args.builder.strip().lower() == args.reviewer.strip().lower():
-        raise Refused('the builder cannot review their own work')
+    if len({args.builder.strip().lower(), args.reviewer.strip().lower(), ''}) < 3:
+        raise Refused('name a builder and a different reviewer; nobody reviews their own work')
     lines = Path(args.evidence).read_text(encoding='utf-8-sig').splitlines()
     evidence = [line for line in lines if re.match(r'- .{12,}', line)]
     if not evidence:
