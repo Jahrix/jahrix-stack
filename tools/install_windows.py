@@ -1,4 +1,4 @@
-"""Install intent-first, duo-loop and megacook for Claude and Codex. Copies instead of symlinks, so Windows needs no extra rights.
+"""Install the skills listed in NEW for Claude and Codex. Copies instead of symlinks, so Windows needs no extra rights.
 
 Re-running is safe. Every file it replaces is copied to the backup folder first. It does not edit
 instructions, trust Codex hooks, start anything or touch `~/.config/jahrix-stack/megacook-routes.json`.
@@ -12,7 +12,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[1]
 MARKER = 'intent-first/scripts/hook.py'
-NEW = ('intent-first', 'duo-loop', 'megacook')
+NEW = ('intent-first', 'duo-loop', 'megacook', 'design-principles', 'project-goals')
 UPDATED = ('babysit-pr', 'council', 'full-send', 'full-stop')  # replaced only where already installed
 SKIP = shutil.ignore_patterns('__pycache__', '*.pyc')
 
