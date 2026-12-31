@@ -201,6 +201,44 @@ class Land(unittest.TestCase):
         self.assertIn('ran 2 tests, at least 3', self.out.getvalue())
         self.assertEqual(self.files(), {'base', 'x', 'y'})
 
+    def test_a_newly_protected_path_lands_alone_in_the_same_run(self):
+        self.branch('protect', {land.CONFIG: json.dumps({**self.config(), 'core': ['src/p*']})})
+        self.branch('p', {'src/p': 'ok'})
+        self.branch('q', {'src/q': 'ok'})
+        self.assertEqual(self.land('protect', 'p', 'q'), 0, self.out.getvalue())
+        self.assertEqual(self.out.getvalue().count('landed:'), 3)
+
+    def test_moving_the_gate_away_lands_alone(self):
+        self.branch('a', {'src/a': 'ok'})
+        git(self.repo, 'checkout', '-q', '-b', 'move', 'main')
+        git(self.repo, 'mv', land.CONFIG, 'elsewhere.json')
+        self.commit('move')
+        git(self.repo, 'checkout', '-q', 'main')
+        self.review('move')
+        self.land('a', 'move')
+        self.assertEqual(self.out.getvalue().count('landed:'), 2)
+
+    def test_output_of_an_earlier_step_does_not_count(self):
+        late = 'import time; time.sleep(1); print("." * 5000 + "ran 9", flush=True)'
+        first = {'run': [sys.executable, '-c', f'import subprocess, sys; subprocess.Popen([sys.executable, "-c", {late!r}])']}
+        empty = {'run': [sys.executable, '-c', 'import time; time.sleep(3)'], 'count': r'ran (\d+)', 'min': 1}
+        self.write(land.CONFIG, json.dumps({'trunk': 'main', 'gate': [first, empty]}))
+        self.commit('two steps')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        self.branch('a', {'src/a': 'ok'})
+        self.refuses('a', saying='ran 0 tests')
+
+    def test_a_good_branch_that_repeats_a_bad_one_still_lands(self):
+        self.branch('bad', {'src/same': 'ok'})
+        self.branch('good', {'src/same': 'ok'})
+        git(self.repo, 'checkout', '-q', 'bad')
+        self.write('src/more', 'bug')
+        self.commit('more')
+        git(self.repo, 'checkout', '-q', 'main')
+        self.review('bad')
+        self.assertEqual(self.land('bad', 'good'), 1)
+        self.assertEqual(self.files(), {'base', 'same'})
+
     def test_a_merge_commit_is_refused_instead_of_dropped(self):
         self.branch('a', {'src/a': 'ok'})
         self.branch('b', {'src/b': 'ok'})

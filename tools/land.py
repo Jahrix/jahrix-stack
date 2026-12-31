@@ -170,25 +170,14 @@ class Landing:
         return tip
 
     def is_core(self, tip):
-        files = git(self.repo, 'diff', '--name-only', f'{self.trunk}...{tip}').splitlines()
+        files = git(self.repo, 'diff', '--name-only', '--no-renames', f'{self.trunk}...{tip}').splitlines()
         patterns = [pattern.lower() for pattern in (*ALWAYS_CORE, *self.config.get('core', []))]
         return any(fnmatchcase(file.lower(), pattern) for file in files for pattern in patterns)
 
-    def batches(self, items):
-        batch = []
-        for item in items:
-            if self.is_core(item[1]):
-                if batch:
-                    yield batch
-                yield [item]
-                batch = []
-            else:
-                batch.append(item)
-                if len(batch) == BATCH:
-                    yield batch
-                    batch = []
-        if batch:
-            yield batch
+    def next_batch(self, waiting):
+        """Up to BATCH branches from the front. One that touches the core goes alone."""
+        alone = [self.is_core(tip) for _, tip in waiting[:BATCH]]
+        return waiting[:1] if alone[0] else waiting[:(alone + [True]).index(True)]
 
     def land(self, batch):
         """Lands the batch, or halves it until the branch at fault is alone and goes back."""
@@ -215,20 +204,19 @@ class Landing:
             self.land([item])
 
     def stack(self, tree, batch):
-        """Replays each branch's commits on top of the last. One that only clashes with a branch before it gets a turn of its own."""
+        """Replays each branch's commits on top of the last. One that clashes with a branch before it, or repeats it, gets a turn of its own."""
         kept, later, top = [], [], self.trunk
         for branch, tip in batch:
             git(tree, 'checkout', '-q', '--detach', tip, config=PLAIN)
-            if git(tree, 'rebase', '-q', top, check=False, config=PLAIN).returncode:
+            clash = git(tree, 'rebase', '-q', top, check=False, config=PLAIN).returncode
+            if clash:
                 git(tree, 'rebase', '--abort', check=False, config=PLAIN)
+            now = git(tree, 'rev-parse', 'HEAD')
+            if clash or now == top:
                 if kept:
                     later.append((branch, tip))
                 else:
-                    self.bounced.append((branch, 'conflicts with the trunk'))
-                continue
-            now = git(tree, 'rev-parse', 'HEAD')
-            if now == top:
-                self.bounced.append((branch, 'nothing in it is new to the trunk'))
+                    self.bounced.append((branch, 'conflicts with the trunk' if clash else 'nothing in it is new to the trunk'))
                 continue
             kept.append((branch, tip))
             top = now
@@ -238,8 +226,10 @@ class Landing:
     def gate(self, tree, commit):
         if (tree / '.gitmodules').exists():
             git(tree, 'submodule', 'update', '-q', '--init', '--recursive')
-        for step in self.config['gate']:
-            problem = run_step(tree, step, self.folder / f'gate-{commit[:12]}.log')
+        for number, step in enumerate(self.config['gate'], 1):
+            # A log for each step and run: nothing left over from another one can add to its count.
+            log = Path(tempfile.mkstemp(dir=self.folder, prefix=f'gate-{commit[:12]}-{number}-', suffix='.log')[1])
+            problem = run_step(tree, step, log)
             if problem:
                 return problem
         if git(tree, 'rev-parse', 'HEAD') != commit or git(tree, 'status', '--porcelain', '--untracked-files=no'):
@@ -273,10 +263,12 @@ class Landing:
                 if git(self.repo, 'rev-list', '--merges', f'{self.trunk}..{tip}'):
                     raise Refused(f'{branch} has a merge commit, which replaying would drop; make it a straight line, then review it again')
             self.load(items[0][1] if self.bootstrap else None)
-            for batch in list(self.batches(items)):
+            while items:
                 if self.landed:
                     self.load()
+                batch = self.next_batch(items)
                 self.land(batch)
+                items = items[len(batch):]
 
 
 def record(args):
