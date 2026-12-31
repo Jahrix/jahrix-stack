@@ -43,7 +43,7 @@ class Ci(unittest.TestCase):
             if path == 'repos/o/r':
                 return {'private': True}
             if '/jobs' in path:
-                return {'jobs': [job(sha=path)]}
+                return {'total_count': 1, 'jobs': [job(sha=path)]}
             page = int(path.split('&page=')[1].split('&')[0])
             return {'total_count': 3, 'workflow_runs': [{'id': page * 10 + i, 'event': 'push'} for i in range(2 if page == 1 else 1)]}
         self.addCleanup(setattr, measure, 'gh', measure.gh)

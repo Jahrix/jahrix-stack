@@ -322,7 +322,13 @@ class Landing:
             return
         # The lease names the commit this was built on: if the trunk moved at all, forward or back, git refuses.
         where = f'refs/heads/{self.name}'
-        git(self.repo, 'push', '-q', f'--force-with-lease={where}:{self.trunk}', self.remote, f'{commit}:{where}')
+        # The pre-push guard lets exactly this commit through, and only while the lock is held.
+        pass_ = self.folder / 'publishing'
+        pass_.write_text(commit, encoding='utf-8')
+        try:
+            git(self.repo, 'push', '-q', f'--force-with-lease={where}:{self.trunk}', self.remote, f'{commit}:{where}')
+        finally:
+            pass_.unlink()
         if git(self.repo, 'ls-remote', self.remote, where).split('\t')[0] != commit:
             raise Refused(f'the trunk is not at {commit[:9]} after the push; look before landing more')
         self.landed.append((names, commit, 'landed'))

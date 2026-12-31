@@ -157,7 +157,7 @@ class Pushes(Repository):
         head = subprocess.run([GIT, '-C', str(self.repo), 'rev-parse', 'HEAD'], env=self.env, capture_output=True, text=True).stdout
         folder = self.repo/'.git/land'
         folder.mkdir()
-        (folder/f'gate-{head[:12]}-1-x.log').write_text('ran 3')
+        (folder/'publishing').write_text(head.strip())
         (folder/'lock').write_bytes(b'')
         self.git('push', '-q', 'origin', 'main', ok=False)
 

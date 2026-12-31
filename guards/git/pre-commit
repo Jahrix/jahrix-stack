@@ -14,7 +14,7 @@ SECRETS = [
     ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}")),
     ("Anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
-    ("OpenAI key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
+    ("OpenAI key", re.compile(r"(?<![\w-])sk-(?:[A-Za-z0-9]{32,}|(?:proj|svcacct|admin)-[\w-]{20,})")),
     ("Slack token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
     ("Google API key", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
     ("private key", re.compile(r"-----BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY-----")),

@@ -7,7 +7,7 @@ description: Triggers - "ship it", "land it", "commit and push", "merge", "merge
 
 Finished work goes to the trunk through one gate. The trunk's own `.agents/land.json` says what is tested, so a branch can't loosen its own checks.
 
-    python ~/.local/share/jahrix-stack/intent-first/tools/land.py run REPO BRANCH --push
+    python "$HOME/.local/share/jahrix-stack/intent-first/tools/land.py" run REPO BRANCH --push
 
 It replays the branch on the newest trunk, tests that exact commit in a clean copy, plants bugs in the new lines to see whether the tests notice, and pushes only that commit. One landing at a time per repository. Without `--push` it is a rehearsal.
 
@@ -24,7 +24,7 @@ The pre-push guard refuses a gated trunk any other way.
 `type(scope): what now works`, under 70 characters, seen from the user. A body only when the reason isn't obvious. Look at `git status --short` and stage files by name.
 
 ## A pull request instead
-Only where the repository's rules ask for one, somebody outside works on it, or Jah asks. Then: push the branch, `gh pr create` with the repository's template, and T3's `watch_pull_request` instead of waiting. Merging needs green checks on the head commit and a review of it, posted with `~/.agents/tools/pr-verdict.sh`. Merge with a merge commit, never a squash.
+Only where the repository's rules ask for one, somebody outside works on it, or Jah asks. Then: push the branch, `gh pr create` with the repository's template, and T3's `watch_pull_request` instead of waiting. Merging needs green checks on the head commit and a review of it, posted with `sh "$HOME/.agents/tools/pr-verdict.sh"`. Merge with a merge commit, never a squash.
 
 ## Hosted CI
 It costs money in private repositories. Use it for what this computer can't answer: another system, a clean machine, a release candidate. Never to repeat what the gate just ran, and never as a first try: a red run that a local run would have shown is wasted. `tools/measure.py ci OWNER/REPO` shows what it costs.

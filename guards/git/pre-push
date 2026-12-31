@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The trunk moves through tools/land.py, and never backwards. Real Git facts, so it holds for every agent and every shell.
 
-A repository whose trunk has .agents/land.json takes a push to its trunk only while a landing holds the repository's lock and has
-gated that exact commit. Other repositories keep plain pushes, but no rewound or deleted trunk. JAH_OK=1 only when Jah asked.
+A repository whose trunk has .agents/land.json takes a push to its trunk only from a landing that has gated that exact
+commit. Other repositories keep plain pushes, but no rewound or deleted trunk. JAH_OK=1 only when Jah asked.
 """
 import os
 from pathlib import Path
@@ -23,14 +23,16 @@ def ours(url):
 
 
 def trunk_of(remote):
-    head = git("symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD").stdout.strip()
-    return {"refs/heads/" + head.split("/", 3)[3]} if head else {"refs/heads/main", "refs/heads/master"}
+    """Asked of the remote itself. What this checkout remembers can be old."""
+    head = re.match(r"ref: (\S+)\s+HEAD", git("ls-remote", "--symref", remote, "HEAD").stdout)
+    return {head[1]} if head else {"refs/heads/main", "refs/heads/master"}
 
 
 def landing(commit):
-    """land.py holds the lock for as long as it lives, and leaves a log for every step it ran on a commit."""
+    """land.py names the commit it is publishing after its gate passed, and holds the lock for as long as it lives."""
     folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()) / "land"
-    if not any(log.stat().st_size for log in folder.glob(f"gate-{commit[:12]}-*.log")):
+    named = folder / "publishing"
+    if not named.exists() or named.read_text(encoding="utf-8") != commit:
         return False
     with (folder / "lock").open("a+b") as file:
         try:
@@ -59,8 +61,8 @@ def refusal(line, trunk):
     if git("merge-base", "--is-ancestor", before, commit).returncode:
         return "this rewinds the trunk"
     if git("cat-file", "-e", f"{before}:.agents/land.json").returncode == 0 and not landing(commit):
-        return ("this repository lands through its gate: python ~/.local/share/jahrix-stack/intent-first/tools/land.py "
-                "run . BRANCH --push")
+        return ('this repository lands through its gate: python "$HOME/.local/share/jahrix-stack/intent-first/tools/land.py" '
+                'run . BRANCH --push')
     return None
 
 

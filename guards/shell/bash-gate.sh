@@ -7,7 +7,7 @@ IFS= read -r -d '' IN 2>/dev/null
 [ -n "$IN" ] || IN=$(cat)
 run=
 case $IN in *merge*) run="$run merge-gate" ;; esac
-case $IN in *kill*|*Stop-Process*|*spps*|*runClient*|*quickPlay*|*startmc*) run="$run busy-guard" ;; esac
+case $IN in *[Kk][Ii][Ll][Ll]*|*[Ss][Tt][Oo][Pp]-[Pp]*|*[Ss][Pp][Pp][Ss]*|*runClient*|*quickPlay*|*startmc*) run="$run busy-guard" ;; esac
 case $IN in *GRADLE_FULL=1*) run="$run full-gate-guard" ;; esac
 case $IN in *rerun-tasks*|*gh*issue*|*gh*pr*|*gh*api*) run="$run git-guard" ;; esac
 case $IN in *gradlew*) run="$run quiet-gradle" ;; esac

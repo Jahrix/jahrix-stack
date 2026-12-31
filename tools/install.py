@@ -74,10 +74,13 @@ class Install:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
         before = json.dumps(data)
         for event, groups in list(data.get('hooks', {}).items()):
-            for group in groups:
+            for group in list(groups):
                 group['hooks'] = [h for h in group.get('hooks', []) if not any(dead in h.get('command', '') for dead in DEAD_HOOKS)]
-                if group.get('matcher') == 'Bash' and any(GATE in h.get('command', '') for h in group['hooks']):
-                    group['matcher'] = 'Bash|PowerShell'
+                gate = [h for h in group['hooks'] if GATE in h.get('command', '')]
+                if group.get('matcher') == 'Bash' and gate:
+                    # Another command in the same group keeps its own matcher.
+                    group['hooks'] = [h for h in group['hooks'] if h not in gate]
+                    groups.append({**group, 'matcher': 'Bash|PowerShell', 'hooks': gate})
             data['hooks'][event] = [group for group in groups if group['hooks']]
             if not data['hooks'][event]:
                 del data['hooks'][event]
