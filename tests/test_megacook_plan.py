@@ -33,7 +33,8 @@ class Schedule(unittest.TestCase):
     def setUp(self):
         self.snapshot = dict(observed=NOW, free=dict(cpu=6, ram=5, vram=6, disk=100), pressure={},
                              providers={NEON: provider('gemini-4-neon', 'Antigravity'),
-                                        OPUS: provider('claude-opus-5-6', 'Jahrix2')})
+                                        OPUS: provider('claude-opus-5-6', 'Jahrix2'),
+                                        'claudeAgent': provider('claude-sonnet-5-6', 'Claude')})
         self.jobs = [job('loader'), job('timer', 'implementation', checkout='voice', isolated=True)]
 
     def run_plan(self, jobs=None, active=()):

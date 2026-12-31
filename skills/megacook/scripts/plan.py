@@ -9,7 +9,7 @@ import time
 ROUTES = {
     'discovery': ('antigravity', 'Antigravity', 'gemini-4-neon'),
     'implementation': ('claudeAgent_2', 'Jahrix2', 'claude-opus-5-6'),
-    'review': ('claudeAgent_2', 'Jahrix2', 'claude-opus-5-6'),
+    'review': ('claudeAgent', 'Claude', 'claude-sonnet-5-6'),
 }
 ROUTE_FIELDS = ('provider', 'account', 'model')
 ROUTES_FILE = Path('.config/jahrix-stack/megacook-routes.json')
