@@ -88,7 +88,8 @@ class Install:
             self.write(path, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
 
     def run(self):
-        claude = [d for d in ('.claude', '.claude-a', '.claude-b') if (self.home/d).is_dir()]
+        # One folder for each account, whatever it is called. A name alone is not enough: Claude writes settings.json into a real one.
+        claude = sorted(d.name for d in self.home.glob('.claude*') if d.is_dir() and (d.name == '.claude' or (d/'settings.json').is_file()))
         if not claude and not (self.home/'.codex').is_dir():
             raise SystemExit(f'No Claude or Codex folder in {self.home}')
         for root in ['.agents', *claude]:  # Codex and Gemini read .agents
