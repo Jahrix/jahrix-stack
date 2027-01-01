@@ -264,11 +264,13 @@ def find_checkouts(roots, excludes, max_depth=3):
 
 
 def find_repo_candidates(repo, excludes):
-    """Find recognised, Git-ignored build directories inside one checkout."""
+    """Find recognised build directories inside one checkout, each with the innermost checkout that holds it."""
     found = []
-    stack = [(repo, 0)]
+    stack = [(repo, 0, repo)]
     while stack:
-        cur, depth = stack.pop()
+        cur, depth, repo = stack.pop()
+        if (cur / '.git').exists():
+            repo = cur
         if depth > 5:
             continue
         try:
@@ -286,7 +288,7 @@ def find_repo_candidates(repo, excludes):
             if kind:
                 found.append((p, None if kind == 'leftover' else repo, kind))
                 continue  # never descend into a build dir
-            stack.append((p, depth + 1))
+            stack.append((p, depth + 1, repo))
     return found
 
 
