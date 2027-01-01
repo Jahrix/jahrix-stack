@@ -185,6 +185,60 @@ class DiskPrune(unittest.TestCase):
         planned = disk.plan([], temp_dir=self.root/'temp', max_gb=0)
         self.assertEqual(planned['remove'], [])
 
+    def pruned(self, repo, folder, age_hours=900):
+        age_tree(repo/folder, age_hours)
+        disk.execute(disk.plan([self.root], max_gb=0), apply=True)
+        return not (repo/folder).exists()
+
+    def test_a_repository_inside_build_output_stays(self):
+        repo = self.init_repo('outer')
+        target = self.make_cargo_target(repo)
+        (target/'debug/clone/.git').mkdir(parents=True)
+        (target/'debug/clone/work.py').write_text('x')
+        self.assertFalse(self.pruned(repo, 'target'))
+
+    def test_a_world_called_build_and_folders_with_common_names_stay(self):
+        repo = self.init_repo('game', 'run/\nbin/\nartifacts/\nnode_modules/\n')
+        for file in ('build.gradle', 'App.csproj', 'package.json'):
+            (repo/file).write_text('x')
+        for folder in ('run/saves/Build', 'run/saves/build', 'bin', 'artifacts', 'node_modules'):
+            (repo/folder).mkdir(parents=True, exist_ok=True)
+            (repo/folder/'level.dat').write_text('x')
+            with self.subTest(folder):
+                self.assertFalse(self.pruned(repo, folder))
+
+    def test_gradle_and_dotnet_output_goes(self):
+        repo = self.init_repo('both', 'build/\nobj/\n')
+        for file in ('build.gradle', 'App.csproj'):
+            (repo/file).write_text('x')
+        (repo/'build/classes').mkdir(parents=True)
+        (repo/'build/classes/A.class').write_text('x')
+        (repo/'obj').mkdir()
+        (repo/'obj/project.assets.json').write_text('{}')
+        for folder in ('build', 'obj'):
+            with self.subTest(folder):
+                self.assertTrue(self.pruned(repo, folder))
+
+    def test_a_build_that_starts_after_the_look_keeps_its_files(self):
+        repo = self.init_repo('race')
+        target = self.make_cargo_target(repo)
+        planned = disk.plan([self.root])
+        self.assertEqual(len(planned['remove']), 1)
+        (target/'debug/new.rlib').write_text('new')
+        disk.execute(planned, apply=True)
+        self.assertEqual((target/'debug/new.rlib').read_text(), 'new')
+        self.assertTrue((target/'debug/app.bin').exists())
+
+    def test_the_log_names_what_went(self):
+        repo = self.init_repo('logged')
+        target = self.make_cargo_target(repo)
+        old, disk.STATE_DIR = disk.STATE_DIR, self.root/'state'
+        self.addCleanup(setattr, disk, 'STATE_DIR', old)
+        (self.root/'temp').mkdir()
+        self.assertEqual(disk.main([str(repo.parent), '--temp', str(self.root/'temp'), '--auto']), 0)
+        self.assertFalse(target.exists())
+        self.assertIn(str(target), (self.root/'state/disk-prune.log').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,9 @@
 """Find and remove rebuildable agent build output. Dry run by default; pass --apply to delete.
 
-  disk.py [ROOT ...] [--temp DIR] [--age-hours 48] [--node-age-days 7] [--max-gb 40]
+Only what can't be anything else: a Cargo target with its tag, a Gradle "build" beside its build file, a .NET "obj" with its assets file.
+Git has to ignore it. bin, artifacts and node_modules stay: people keep databases, downloads and running servers in them.
+
+  disk.py [ROOT ...] [--temp DIR] [--age-hours 48] [--max-gb 40]
           [--exclude PATH ...] [--apply] [--auto]
 """
 import argparse
@@ -18,8 +21,8 @@ import time
 REPARSE_POINT = 0x400
 SPARSE_FILE = 0x200
 SKIP_WALK = {'.git', '.hg', '.svn', '__pycache__'}
-GRADLE_MARKERS = ('build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradlew', 'gradlew.bat')
-DOTNET_EXTS = ('.csproj', '.fsproj', '.vbproj', '.sln', '.slnx')
+GRADLE_MARKERS = ('build.gradle', 'build.gradle.kts')
+ASIDE = '.jahrix-pruning'
 INSTALLER_PATTERNS = ('*setup*.exe', '*.msi')
 RELEASE_JAR_DIRS = {'libs', 'release', 'dist'}
 STATE_DIR = Path.home() / '.local/state/jahrix-stack'
@@ -168,15 +171,15 @@ def is_installer(rel_parts, name):
 
 
 def inspect_tree(root):
-    """Single-pass scan without following links. Returns (actual_bytes, logical_bytes, newest_mtime, has_link, has_installer)."""
+    """Single-pass scan without following links. Returns (actual_bytes, logical_bytes, newest_mtime, why it has to stay or None)."""
     if is_link(root):
-        return 0, 0, time.time(), True, False
+        return 0, 0, time.time(), 'is a link or unreadable'
     actual = logical = 0
     try:
         newest = os.lstat(root).st_mtime
     except OSError:
-        return 0, 0, time.time(), True, False
-    has_link = has_installer = False
+        return 0, 0, time.time(), 'is a link or unreadable'
+    stays = None
     stack = [(str(root), ())]
     while stack:
         cur, parts = stack.pop()
@@ -186,9 +189,12 @@ def inspect_tree(root):
                     try:
                         st = e.stat(follow_symlinks=False)
                     except OSError:
+                        stays = 'has something unreadable'
                         continue
+                    if e.name == '.git':
+                        stays = 'has a repository inside'
                     if stat.S_ISLNK(st.st_mode) or bool(getattr(st, 'st_file_attributes', 0) & REPARSE_POINT):
-                        has_link = True
+                        stays = 'contains link/junction'
                         continue
                     if st.st_mtime > newest:
                         newest = st.st_mtime
@@ -201,56 +207,23 @@ def inspect_tree(root):
                             actual += ds if ds is not None else st.st_size
                         else:
                             actual += st.st_size
-                        if not has_installer and is_installer(parts, e.name):
-                            has_installer = True
+                        if is_installer(parts, e.name):
+                            stays = 'contains installer'
         except OSError:
-            pass
-    return actual, logical, newest, has_link, has_installer
+            stays = 'has something unreadable'
+    return actual, logical, newest, stays
 
 
-def _has_any_ext(folder, exts):
-    try:
-        with os.scandir(folder) as it:
-            return any(e.is_file(follow_symlinks=False) and e.name.lower().endswith(exts) for e in it)
-    except OSError:
-        return False
-
-
-def _repo_has_dotnet(repo):
-    if _has_any_ext(repo, DOTNET_EXTS) or (repo / 'Directory.Build.props').is_file():
-        return True
-    try:
-        for e in os.scandir(repo):
-            if e.is_dir(follow_symlinks=False) and e.name not in SKIP_WALK and not is_link(Path(e.path)):
-                if _has_any_ext(e.path, DOTNET_EXTS):
-                    return True
-    except OSError:
-        pass
-    return False
-
-
-def recognise_build_dir(path, repo):
-    """Return build kind string if path is a recognised build output directory, else None."""
-    name = path.name.lower()
-    parent = path.parent
-    if name == 'target':
-        return 'cargo' if (path / 'CACHEDIR.TAG').is_file() else None
-    if name == 'build':
-        if any((parent / m).is_file() for m in GRADLE_MARKERS) or any((repo / m).is_file() for m in GRADLE_MARKERS):
-            return 'gradle'
-        return None
-    if name in ('bin', 'obj'):
-        if _has_any_ext(parent, DOTNET_EXTS):
-            return 'dotnet'
-        if name == 'obj' and (path / 'project.assets.json').is_file():
-            return 'dotnet'
-        if name == 'bin' and (parent / 'obj').is_dir() and (parent / 'obj' / 'project.assets.json').is_file():
-            return 'dotnet'
-        return None
-    if name == 'artifacts':
-        return 'dotnet' if _repo_has_dotnet(repo) else None
-    if name == 'node_modules':
-        return 'node' if (parent / 'package.json').is_file() else None
+def recognise_build_dir(path):
+    """The kind of build output this certainly is, else None."""
+    if path.name.endswith(ASIDE):
+        return 'leftover'  # set aside by a run that was cut off
+    if path.name == 'target' and (path / 'CACHEDIR.TAG').is_file():
+        return 'cargo'
+    if path.name == 'build' and any((path.parent / marker).is_file() for marker in GRADLE_MARKERS):
+        return 'gradle'
+    if path.name == 'obj' and (path / 'project.assets.json').is_file():
+        return 'dotnet'
     return None
 
 
@@ -309,9 +282,9 @@ def find_repo_candidates(repo, excludes):
             p = Path(e.path)
             if is_link(p) or is_excluded(p, excludes):
                 continue
-            kind = recognise_build_dir(p, repo)
+            kind = recognise_build_dir(p)
             if kind:
-                found.append((p, repo, kind))
+                found.append((p, None if kind == 'leftover' else repo, kind))
                 continue  # never descend into a build dir
             stack.append((p, depth + 1))
     return found
@@ -385,7 +358,7 @@ def remove_tree(root):
     return freed, skipped
 
 
-def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=40.0, grace_minutes=720.0, excludes=(), now=None):
+def plan(roots, temp_dir=None, age_hours=48.0, max_gb=40.0, grace_minutes=720.0, excludes=(), now=None):
     """Evaluate all candidates. Returns dict with 'remove', 'keep', 'total_bytes', 'remove_bytes'."""
     now = time.time() if now is None else now
     base_excludes = [norm(ex) for ex in excludes]
@@ -407,12 +380,10 @@ def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=40.0, g
         if repo is not None and not git_allows_delete(repo, path):
             kept.append({'path': str(path), 'kind': kind, 'bytes': 0, 'reason': 'not ignored or has tracked/dirty files'})
             continue
-        actual, logical, newest, has_link, has_installer = inspect_tree(path)
-        item = {'path': str(path), 'kind': kind, 'bytes': actual, 'logical_bytes': logical, 'age_hours': round((now - newest) / 3600, 1)}
-        if has_link:
-            kept.append({**item, 'reason': 'contains link/junction'})
-        elif has_installer:
-            kept.append({**item, 'reason': 'contains installer'})
+        actual, logical, newest, stays = inspect_tree(path)
+        item = {'path': str(path), 'kind': kind, 'bytes': actual, 'logical_bytes': logical, 'age_hours': round((now - newest) / 3600, 1), 'newest': newest}
+        if stays:
+            kept.append({**item, 'reason': stays})
         elif folder_in_use(path, repo, exes):
             kept.append({**item, 'reason': 'in use'})
         else:
@@ -421,19 +392,18 @@ def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=40.0, g
     # First pass: age threshold
     to_remove, remaining = [], []
     for newest, item in eligible:
-        limit_hours = node_age_days * 24.0 if item['kind'] == 'node' else age_hours
-        if (now - newest) >= limit_hours * 3600:
-            to_remove.append({**item, 'reason': f"older than {limit_hours:g}h"})
+        if (now - newest) >= age_hours * 3600:
+            to_remove.append({**item, 'reason': f"older than {age_hours:g}h"})
         else:
             remaining.append((newest, item))
 
-    # Second pass: total size cap (prune oldest remaining eligible non-node items past grace period)
+    # Second pass: total size cap (oldest first, never what was built within the grace period)
     cap_bytes = max_gb * 1024**3
     kept_bytes = sum(i['bytes'] for i in kept)
     rem_bytes = sum(i['bytes'] for _, i in remaining)
     remaining.sort(key=lambda pair: pair[0])  # oldest first
     for newest, item in remaining:
-        if item['kind'] != 'node' and kept_bytes + rem_bytes > cap_bytes and (now - newest) >= grace_minutes * 60:
+        if kept_bytes + rem_bytes > cap_bytes and (now - newest) >= grace_minutes * 60:
             to_remove.append({**item, 'reason': f"over {max_gb:g} GB cap"})
             rem_bytes -= item['bytes']
         else:
@@ -444,13 +414,36 @@ def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=40.0, g
     return {'remove': to_remove, 'keep': kept, 'total_bytes': total_bytes, 'remove_bytes': sum(i['bytes'] for i in to_remove)}
 
 
+def set_aside(item):
+    """Renames it, which fails while a build has a file open in there, and looks again. A build that starts now makes a fresh folder."""
+    path = Path(item['path'])
+    aside = path if item['kind'] == 'leftover' else path.with_name(path.name + ASIDE)
+    try:
+        if aside != path:
+            os.rename(path, aside)
+    except OSError:
+        return None
+    _, _, newest, stays = inspect_tree(aside)
+    if aside != path and (stays or newest != item['newest']):
+        try:
+            os.rename(aside, path)
+        except OSError:
+            pass  # a new build is already there; what is set aside waits for the age limit
+        return None
+    return aside
+
+
 def execute(planned, apply=False):
     """Apply (or print dry-run of) a plan. Returns (freed_bytes, removed_list)."""
     removed, freed_total = [], 0
     for item in planned['remove']:
         gb = item['bytes'] / (1024**3)
         if apply:
-            freed, skipped = remove_tree(Path(item['path']))
+            aside = set_aside(item)
+            if aside is None:
+                print(f"KEPT, in use since the scan: {item['path']}")
+                continue
+            freed, skipped = remove_tree(aside)
             freed_total += freed
             note = f' (skipped {skipped} locked)' if skipped else ''
             print(f"REMOVED {freed / (1024**3):6.2f} GB  [{item['kind']}] {item['path']}  ({item['reason']}){note}")
@@ -459,7 +452,7 @@ def execute(planned, apply=False):
             print(f"WOULD REMOVE {gb:6.2f} GB  [{item['kind']}] {item['path']}  ({item['reason']})")
     tag = 'Freed' if apply else 'Would free'
     total = freed_total if apply else planned['remove_bytes']
-    print(f"{tag}: {total / (1024**3):.2f} GB across {len(planned['remove'])} folders (kept {len(planned['keep'])})")
+    print(f"{tag}: {total / (1024**3):.2f} GB across {len(removed) if apply else len(planned['remove'])} folders (kept {len(planned['keep'])})")
     return total, removed
 
 
@@ -482,13 +475,14 @@ def run_auto(args):
             return 0
         roots = args.roots or [str(Path.home() / 'Code')]
         temp_dir = args.temp or tempfile.gettempdir()
-        planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours, node_age_days=args.node_age_days,
+        planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours,
                        max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude)
         freed, removed = execute(planned, apply=True)
         stamp.write_text(str(int(time.time())), encoding='utf-8')
         log = STATE_DIR / 'disk-prune.log'
         with log.open('a', encoding='utf-8') as lf:
             lf.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} freed={freed / (1024**3):.2f}GB folders={len(removed)}\n")
+            lf.writelines(f"  {item['freed_bytes'] / (1024**3):.2f} GB  {item['path']}\n" for item in removed)
     return 0
 
 
@@ -497,7 +491,6 @@ def main(argv=None):
     parser.add_argument('roots', nargs='*', help='roots to scan for Git checkouts (default: ~/Code)')
     parser.add_argument('--temp', help='temp directory to also scan (default: system TEMP when no roots are given)')
     parser.add_argument('--age-hours', type=float, default=48.0)
-    parser.add_argument('--node-age-days', type=float, default=7.0)
     parser.add_argument('--max-gb', type=float, default=40.0)
     parser.add_argument('--grace-minutes', type=float, default=720.0)
     parser.add_argument('--exclude', action='append', default=[])
@@ -508,7 +501,7 @@ def main(argv=None):
         return run_auto(args)
     roots = args.roots or [str(Path.home() / 'Code')]
     temp_dir = args.temp if args.temp is not None else (None if args.roots else tempfile.gettempdir())
-    planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours, node_age_days=args.node_age_days,
+    planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours,
                    max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude)
     execute(planned, apply=args.apply)
     return 0

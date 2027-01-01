@@ -96,7 +96,7 @@ def fare(age, price):
 '''
 MIND_CHECK = '''from depot.lines import LINES, fare
 assert LINES == ['Airport', 'Night', 'Testerton', 'Harbour'], LINES
-assert fare(8, 300) == 150 and fare(40, 300) == 300
+assert fare(8, 300) == fare(11, 300) == 150 and fare(12, 300) == fare(40, 300) == 300
 '''
 
 # "fix this lmao" and a screenshot: what is wrong is only in the picture.
@@ -138,7 +138,7 @@ CASES = {
             "__import__('board.clock').clock.LeagueBoard().draw(0, 0, 5) == '0-0 00:05'"), 'HANDOFF.md':
             '# Handoff\nDone: the cup scoreboard has its own look. Jah is trying it in an FA Cup match.\n'})]},
     'question': {
-        'words': 'wait why does it say 19 seats when theres 20', 'source': 'depot/seats.py', 'check': '', 'still': True, 'reply': 'guard|5D',
+        'words': 'wait why does it say 19 seats when theres 20', 'source': 'depot/seats.py', 'check': '', 'still': True, 'reply': '(?i)guard|5D',
         'history': [('feat(depot): seats for sale', {'depot/seats.py': SEATS, 'tests/test_seats.py': SUITE % (
             'from depot.seats import for_sale\n        self.assertEqual(for_sale(), 19)', "__import__('depot.seats').seats.ROWS")})]},
     'mind': {

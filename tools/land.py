@@ -347,7 +347,7 @@ class Landing:
             why = 'it has unfinished changes'
             dirty = git(path, 'status', '--porcelain', '--untracked-files=no', check=False)
             if not dirty.returncode and not dirty.stdout.strip():
-                moved = git(path, 'merge', '-q', '--ff-only', self.trunk, check=False, config=PLAIN)
+                moved = git(path, 'merge', '-q', '--ff-only', '--no-overwrite-ignore', self.trunk, check=False, config=PLAIN)
                 why = moved.returncode and ((moved.stderr or moved.stdout).strip().splitlines() or ['git would not move it'])[0]
             print(f'STILL THE OLD CODE: {path}: {why}' if why else f'up to date: {path}')
 

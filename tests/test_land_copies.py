@@ -41,6 +41,21 @@ class Copies(unittest.TestCase):
         self.assertEqual((self.repo/'src/new').read_text(), 'his own')
         self.assertIn('STILL THE OLD CODE: ', self.out.getvalue())
 
+    def test_his_ignored_settings_are_not_overwritten(self):
+        self.write('.gitignore', 'src/settings\n')
+        self.commit('ignore')
+        git(self.repo, 'push', '-q', 'origin', 'main')
+        git(self.repo, 'checkout', '-q', '-b', 'topic')
+        self.write('src/settings', 'shipped')
+        git(self.repo, 'add', '-f', 'src/settings')
+        git(self.repo, 'commit', '-qm', 'topic')
+        git(self.repo, 'checkout', '-q', 'main')
+        self.write('src/settings', 'his own')
+        self.review('topic')
+        self.assertEqual(self.land('topic'), 0)
+        self.assertEqual((self.repo/'src/settings').read_text(), 'his own')
+        self.assertIn('STILL THE OLD CODE: ', self.out.getvalue())
+
     def test_his_own_commits_on_the_trunk_are_kept(self):
         self.branch('topic', {'src/new': 'fine'})
         self.write('src/mine', 'fine')
