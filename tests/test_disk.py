@@ -1,0 +1,164 @@
+"""Tests for tools/disk.py: real Git repos and temp folders only, finishing in seconds."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import disk
+
+
+def age_tree(root, hours):
+    old = time.time() - hours * 3600
+    for cur, dirs, files in os.walk(root):
+        for name in files:
+            p = os.path.join(cur, name)
+            if not disk.is_link(Path(p)):
+                os.utime(p, (old, old))
+    for cur, dirs, _ in os.walk(root, topdown=False):
+        if not disk.is_link(Path(cur)):
+            os.utime(cur, (old, old))
+
+
+def make_junction(link, target):
+    if os.name == 'nt':
+        subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', str(link), str(target)], check=True, capture_output=True)
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+class DiskPrune(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.env = {**os.environ, 'GIT_CONFIG_GLOBAL': str(self.root / 'gitconfig'), 'GIT_CONFIG_NOSYSTEM': '1'}
+        (self.root / 'gitconfig').write_text('[user]\nname=t\nemail=t@example.invalid\n[init]\ndefaultBranch=main\n', encoding='utf-8')
+
+    def init_repo(self, name, gitignore='target/\n'):
+        repo = self.root / name
+        repo.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['git', '-C', str(repo), 'init', '-q'], env=self.env, check=True)
+        if gitignore is not None:
+            (repo / '.gitignore').write_text(gitignore, encoding='utf-8')
+        (repo / 'README.md').write_text('hi\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', '-A'], env=self.env, check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'init'], env=self.env, check=True)
+        return repo
+
+    def make_cargo_target(self, repo, age_hours=72, size=4096):
+        target = repo / 'target'
+        (target / 'debug').mkdir(parents=True, exist_ok=True)
+        (target / 'CACHEDIR.TAG').write_text('Signature: 8a477f597d28d172789f06886806bc55\n', encoding='utf-8')
+        (target / 'debug' / 'app.bin').write_bytes(b'x' * size)
+        age_tree(target, age_hours)
+        return target
+
+    def test_removes_old_ignored_target_only_with_apply(self):
+        repo = self.init_repo('old-cargo')
+        target = self.make_cargo_target(repo, age_hours=72)
+        dry = disk.plan([self.root], age_hours=48)
+        self.assertEqual([Path(i['path']) for i in dry['remove']], [target])
+        disk.execute(dry, apply=False)
+        self.assertTrue(target.exists())
+        disk.execute(dry, apply=True)
+        self.assertFalse(target.exists())
+
+    def test_keeps_dirty_file(self):
+        repo = self.init_repo('dirty-repo')
+        target = self.make_cargo_target(repo, age_hours=72)
+        tracked = target / 'keep.txt'
+        tracked.write_text('original\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', '-f', 'target/keep.txt'], env=self.env, check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'track file in target'], env=self.env, check=True)
+        tracked.write_text('dirty uncommitted edit\n', encoding='utf-8')
+        age_tree(target, 72)
+        planned = disk.plan([self.root], age_hours=1)
+        disk.execute(planned, apply=True)
+        self.assertTrue(tracked.exists())
+        self.assertEqual(tracked.read_text(encoding='utf-8'), 'dirty uncommitted edit\n')
+
+    def test_keeps_unignored_file(self):
+        repo_no_ignore = self.init_repo('no-ignore', gitignore='')
+        t1 = self.make_cargo_target(repo_no_ignore, age_hours=72)
+        repo_negated = self.init_repo('negated-ignore', gitignore='target/*\n!target/important.txt\n')
+        t2 = self.make_cargo_target(repo_negated, age_hours=72)
+        imp = t2 / 'important.txt'
+        imp.write_text('hand-written\n', encoding='utf-8')
+        age_tree(t2, 72)
+        planned = disk.plan([self.root], age_hours=1)
+        disk.execute(planned, apply=True)
+        self.assertTrue((t1 / 'debug' / 'app.bin').exists())
+        self.assertTrue(imp.exists())
+
+    def test_keeps_junction_target(self):
+        precious = self.root / 'precious'
+        precious.mkdir()
+        gold = precious / 'savegame.dat'
+        gold.write_text('do not delete\n', encoding='utf-8')
+        repo1 = self.init_repo('junc-inside')
+        t1 = self.make_cargo_target(repo1, age_hours=72)
+        make_junction(t1 / 'link', precious)
+        age_tree(t1, 72)
+        repo2 = self.init_repo('junc-self')
+        make_junction(repo2 / 'target', precious)
+        planned = disk.plan([self.root], age_hours=1)
+        disk.execute(planned, apply=True)
+        self.assertTrue(gold.exists())
+        self.assertEqual(gold.read_text(encoding='utf-8'), 'do not delete\n')
+
+    def test_keeps_folder_in_use(self):
+        repo = self.init_repo('in-use')
+        target = self.make_cargo_target(repo, age_hours=72)
+        holder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=str(target))
+        self.addCleanup(lambda: (holder.terminate(), holder.wait()))
+        time.sleep(0.25)
+        planned = disk.plan([self.root], age_hours=1)
+        disk.execute(planned, apply=True)
+        self.assertTrue((target / 'debug' / 'app.bin').exists())
+        self.assertTrue(any(Path(k['path']) == target and k['reason'] == 'in use' for k in planned['keep']))
+
+    def test_keeps_installer(self):
+        r_exe = self.init_repo('inst-exe', gitignore='target/\n')
+        t_exe = self.make_cargo_target(r_exe, age_hours=72)
+        setup_exe = t_exe / 'release' / 'App-Setup-1.0.exe'
+        setup_exe.parent.mkdir(parents=True, exist_ok=True)
+        setup_exe.write_bytes(b'MZ')
+        age_tree(t_exe, 72)
+
+        r_msi = self.init_repo('inst-msi', gitignore='artifacts/\n')
+        (r_msi / 'App.csproj').write_text('<Project/>', encoding='utf-8')
+        msi = r_msi / 'artifacts' / 'App.msi'
+        msi.parent.mkdir(parents=True, exist_ok=True)
+        msi.write_bytes(b'MSI')
+        age_tree(r_msi / 'artifacts', 72)
+
+        r_jar = self.init_repo('inst-jar', gitignore='build/\n')
+        (r_jar / 'build.gradle').write_text('// gradle', encoding='utf-8')
+        jar = r_jar / 'build' / 'libs' / 'app-1.0.jar'
+        jar.parent.mkdir(parents=True, exist_ok=True)
+        jar.write_bytes(b'PK')
+        age_tree(r_jar / 'build', 72)
+
+        planned = disk.plan([self.root], age_hours=1)
+        disk.execute(planned, apply=True)
+        self.assertTrue(setup_exe.exists())
+        self.assertTrue(msi.exists())
+        self.assertTrue(jar.exists())
+
+    def test_size_cap_prunes_oldest_first(self):
+        r_old = self.init_repo('cap-old')
+        t_old = self.make_cargo_target(r_old, age_hours=5, size=2 * 1024 * 1024)
+        r_new = self.init_repo('cap-new')
+        t_new = self.make_cargo_target(r_new, age_hours=2, size=2 * 1024 * 1024)
+        planned = disk.plan([self.root], age_hours=48, max_gb=0.0025, grace_minutes=30)
+        disk.execute(planned, apply=True)
+        self.assertFalse(t_old.exists())
+        self.assertTrue(t_new.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

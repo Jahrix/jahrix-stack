@@ -7,4 +7,8 @@ if [ -f "$root/HANDOFF.md" ]; then
   head -30 "$root/HANDOFF.md"
 fi
 echo "== git: branch $(git branch --show-current), $(git status --short | wc -l | tr -d ' ') uncommitted files, $(git worktree list | wc -l | tr -d ' ') worktrees"
+DISK="$HOME/.local/share/jahrix-stack/intent-first/tools/disk.py"
+if [ -f "$DISK" ] && command -v python >/dev/null 2>&1; then
+  ( python "$DISK" --auto </dev/null >/dev/null 2>&1 ) &
+fi
 exit 0
