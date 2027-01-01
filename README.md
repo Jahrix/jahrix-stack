@@ -15,6 +15,8 @@ One capable agent owns a change from the rough request to the trunk. Three thing
 | Landing | [land.py](tools/land.py) lands branches on the trunk without pull requests: one writer, the exact commit tested, and no green from a gate that ran nothing. It plants bugs in the new lines and asks for a reviewer only where they can't answer. Each repository keeps its gate in `.agents/land.json`. |
 | Guards | [guards/git](guards/git) are Git hooks, so they hold for every agent and shell. A gated trunk moves only through a landing. [guards/shell](guards/shell) stops commands that reach somebody else's process or repository. |
 | Skills | [intent-first](skills/intent-first/SKILL.md) to build, [ship](skills/ship/SKILL.md) to land, [review-loop](skills/review-loop/SKILL.md) when the gate asks for a review, [quality-loop](skills/quality-loop/SKILL.md) for what people see, [megacook](skills/megacook/SKILL.md) for many repositories at once and only on request. |
+| Rough requests | [trial.py](tools/trial.py) gives a fresh agent a vague request in a throwaway repository and scores what its owner then has. [rough.py](tools/rough.py) holds the requests, each after a real one that went wrong. |
+| Disk | [disk.py](tools/disk.py) removes old build output that Git ignores, twice a day at most, when a session starts. It never touches anything else. |
 | Hosted CI | Only for what this computer can't answer: another system, a clean machine, outside contributors. |
 
 ## Order of defence
