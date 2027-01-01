@@ -25,6 +25,9 @@ GRADLE_MARKERS = ('build.gradle', 'build.gradle.kts')
 ASIDE = '.jahrix-pruning'
 INSTALLER_PATTERNS = ('*setup*.exe', '*.msi')
 RELEASE_JAR_DIRS = {'libs', 'release', 'dist'}
+# Agents and people put these in build output too, and no build makes them again.
+KEPT_DIRS = {'evidence', 'screenshots', 'recordings', 'captures', 'saves', 'backup', 'backups'}
+KEPT_FILES = ('*.db', '*.sqlite', '*.sqlite3', '*.patch', '*.diff', '*.bundle')
 STATE_DIR = Path.home() / '.local/state/jahrix-stack'
 AUTO_INTERVAL_SECONDS = 12 * 3600
 
@@ -170,6 +173,13 @@ def is_installer(rel_parts, name):
     return False
 
 
+def is_one_of_a_kind(rel_parts, name):
+    low = name.lower()
+    if low == 'level.dat':  # a Minecraft world; only the one the game tests make for themselves can go
+        return 'gametest' not in (part.lower() for part in rel_parts)
+    return any(part.lower() in KEPT_DIRS for part in rel_parts) or any(fnmatch.fnmatch(low, pat) for pat in KEPT_FILES)
+
+
 def inspect_tree(root):
     """Single-pass scan without following links. Returns (actual_bytes, logical_bytes, newest_mtime, why it has to stay or None)."""
     if is_link(root):
@@ -209,6 +219,8 @@ def inspect_tree(root):
                             actual += st.st_size
                         if is_installer(parts, e.name):
                             stays = 'contains installer'
+                        elif is_one_of_a_kind(parts, e.name):
+                            stays = 'contains a world, evidence or a database'
         except OSError:
             stays = 'has something unreadable'
     return actual, logical, newest, stays
