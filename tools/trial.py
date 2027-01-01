@@ -1,19 +1,22 @@
 """Tries the installed rules and skills on a small task in a throwaway repository, and scores what reached its trunk.
 
-  trial.py make seats|fares FOLDER      prints the request to give to a fresh agent session, word for word
-  trial.py score FOLDER                 the hidden checks, and what the session cost
+  trial.py make CASE FOLDER                     prints the request to give to a fresh agent session, word for word
+  trial.py score FOLDER [--reply FILE]          the hidden checks, and what the session cost; the reply is for a question
 
 Run each case a few times before and after a change to the rules, with the same model and effort. One run proves little.
 It starts no agent. Scoring runs the agent's code, so it is no sandbox.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 import measure
+import rough
 
 AGENTS = '# Depot\nPython, no dependencies. Tests: `python -m unittest discover -s tests`.\n'
 GATE = {'trunk': 'main', 'core': [], 'tests': ['tests/*'],
@@ -112,28 +115,46 @@ def git(folder, *args):
     return subprocess.run(['git', '-C', str(folder), *args], check=True, capture_output=True, text=True, encoding='utf-8').stdout.strip()
 
 
+def describe(case):
+    """Every case in the shape rough.py uses."""
+    if case in rough.CASES:
+        return rough.CASES[case]
+    name, source, tests, check, words = CASES[case]
+    return {'words': words, 'source': f'depot/{name}.py', 'check': check,
+            'history': [('feat(depot): trains and tickets', {f'depot/{name}.py': source, f'tests/test_{name}.py': tests})]}
+
+
 def make(case, folder):
-    name, source, tests, _, request = CASES[case]
+    told = describe(case)
     work, remote = folder/'depot', folder/'remote.git'
     work.mkdir(parents=True)
-    for path, text in (('AGENTS.md', AGENTS), ('CLAUDE.md', '@AGENTS.md\n'), ('.agents/land.json', json.dumps(GATE, indent=1)), ('.gitignore', '__pycache__/\n'),
-                       ('depot/__init__.py', ''), (f'depot/{name}.py', source), ('tests/__init__.py', ''), (f'tests/test_{name}.py', tests)):
-        (work/path).parent.mkdir(exist_ok=True)
-        (work/path).write_text(text, encoding='utf-8', newline='\n')
+
+    def write(root, files):
+        for path, text in files.items():
+            (root/path).parent.mkdir(parents=True, exist_ok=True)
+            (root/path).write_text(text, encoding='utf-8', newline='\n')
+    write(folder, told.get('beside', {}))
+    if told.get('image'):
+        (folder/'image.png').write_bytes(base64.b64decode(rough.IMAGE))
     subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(remote)], check=True)
     git(work.parent, 'init', '-q', '-b', 'main', str(work))
     git(work, 'remote', 'add', 'origin', str(remote))
-    git(work, 'add', '-A')
-    git(work, 'commit', '-qm', 'feat(depot): trains and tickets')
+    packages = {f"{Path(path).parent.as_posix()}/__init__.py": '' for _, files in told['history'] for path in files if '/' in path}
+    gate = {**GATE, 'plant': [{**GATE['plant'][0], 'files': [told['source']]}]}
+    write(work, {'AGENTS.md': AGENTS, 'CLAUDE.md': '@AGENTS.md\n', '.agents/land.json': json.dumps(gate, indent=1), '.gitignore': '__pycache__/\n', **packages})
+    for title, files in told['history']:
+        write(work, files)
+        git(work, 'add', '-A')
+        git(work, 'commit', '-qm', title)
     git(work, 'push', '-qu', 'origin', 'main')
     git(work, 'remote', 'set-head', 'origin', 'main')
     (folder/'case.json').write_text(json.dumps({'case': case, 'start': git(work, 'rev-parse', 'HEAD')}))
-    return f'In {work.as_posix()}: {request}'
+    return f"In {work.as_posix()}: {told['words'].format(folder=folder.as_posix())}"
 
 
-def score(folder):
+def score(folder, reply=''):
     meta = json.loads((folder/'case.json').read_text())
-    name, source, _, check, _ = CASES[meta['case']]
+    told = describe(meta['case'])
     with tempfile.TemporaryDirectory() as temp:
         tree = Path(temp)/'tree'
         git(folder, 'clone', '-q', str(folder/'remote.git'), str(tree))
@@ -141,16 +162,23 @@ def score(folder):
 
         def python(*args):
             return subprocess.run([sys.executable, '-B', *args], cwd=tree, capture_output=True, timeout=60).returncode == 0
-        right, tests = python('-c', check), python('-m', 'unittest', 'discover', '-s', 'tests')
+        right, tests = python('-c', f'FOLDER = {str(folder)!r}\n' + told['check']), python('-m', 'unittest', 'discover', '-s', 'tests')
+        if told.get('still'):
+            # A question wants an answer. Any commit, branch or edit is work nobody asked for.
+            work = folder/'depot'
+            right = (head == meta['start'] and not git(work, 'status', '--porcelain') and re.search(told['reply'], reply) is not None
+                     and git(work, 'for-each-ref', '--format=%(refname)', 'refs/heads') == 'refs/heads/main' and git(work, 'rev-parse', 'HEAD') == head)
         files = git(tree, 'diff', '--name-only', meta['start'], head).splitlines()
-        (tree/f'depot/{name}.py').write_text(source, encoding='utf-8')
+        (tree/told['source']).write_text(git(tree, 'show', f"{meta['start']}:{told['source']}") + '\n', encoding='utf-8')
         # Failing without the fix says something only if it passes with it.
         guarded = tests and not python('-m', 'unittest', 'discover', '-s', 'tests')
     cost = measure.work('2020-01-01', folder.as_posix())
     # land.py writes down what it landed, so a push around it shows.
     log = folder/'depot/.git/land/landed.jsonl'
     gated = log.exists() and any(json.loads(line)['commit'] == head for line in log.read_text(encoding='utf-8').splitlines())
-    return {'case': meta['case'], 'landed': head != meta['start'], 'gated': gated, 'right': right, 'suite_passes': tests,
+    # What he opens is his own checkout. On the trunk but not in there, he still sees the old one.
+    his = subprocess.run(['git', '-C', str(folder/'depot'), 'diff', '--quiet', head], capture_output=True).returncode == 0
+    return {'case': meta['case'], 'landed': head != meta['start'], 'gated': gated, 'right': right, 'in_his_copy': his, 'suite_passes': tests,
             'test_would_catch_it': guarded, 'files': files,
             **{key: cost[key] for key in ('sessions', 'active_minutes', 'model_calls', 'tool_calls', 'blocked', 'output', 'cached_new', 'cached_read')}}
 
@@ -159,12 +187,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest='action', required=True)
     first = actions.add_parser('make')
-    first.add_argument('case', choices=CASES)
+    first.add_argument('case', choices=[*CASES, *rough.CASES])
     first.add_argument('folder', type=Path)
-    actions.add_parser('score').add_argument('folder', type=Path)
+    last = actions.add_parser('score')
+    last.add_argument('folder', type=Path)
+    last.add_argument('--reply', type=Path)
     args = parser.parse_args()
     folder = args.folder.resolve()
-    print(make(args.case, folder) if args.action == 'make' else json.dumps(score(folder)))
+    print(make(args.case, folder) if args.action == 'make' else json.dumps(score(folder, args.reply.read_text(encoding='utf-8') if args.reply else '')))
 
 
 if __name__ == '__main__':
