@@ -337,6 +337,20 @@ class Landing:
         with (self.folder / 'landed.jsonl').open('a', encoding='utf-8') as file:
             file.write(json.dumps({'at': int(time.time()), 'commit': commit, 'branches': batch}) + '\n')
 
+    def bring_copies(self):
+        """A checkout on the trunk that stays behind still runs the old code, and he sees "still broken". Unfinished work is never touched."""
+        for block in git(self.repo, 'worktree', 'list', '--porcelain').split('\n\n'):
+            lines = block.splitlines()
+            if f'branch refs/heads/{self.name}' not in lines or f'HEAD {self.trunk}' in lines:
+                continue
+            path = lines[0].removeprefix('worktree ')
+            why = 'it has unfinished changes'
+            dirty = git(path, 'status', '--porcelain', '--untracked-files=no', check=False)
+            if not dirty.returncode and not dirty.stdout.strip():
+                moved = git(path, 'merge', '-q', '--ff-only', self.trunk, check=False, config=PLAIN)
+                why = moved.returncode and ((moved.stderr or moved.stdout).strip().splitlines() or ['git would not move it'])[0]
+            print(f'STILL THE OLD CODE: {path}: {why}' if why else f'up to date: {path}')
+
     def run(self, branches):
         with only_writer(self.folder):
             git(self.repo, 'worktree', 'prune')
@@ -403,6 +417,8 @@ def main(argv=None):
     finally:
         for names, commit, how in landing.landed if landing else ():
             print(f'{how}: {", ".join(names)} at {commit[:9]}')
+        if landing and landing.push and landing.landed:
+            landing.bring_copies()
         for branch, why in landing.bounced if landing else ():
             print(f'sent back: {branch}: {why}')
     return 1 if landing.bounced else 0
