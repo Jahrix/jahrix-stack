@@ -1,4 +1,4 @@
-"""Install the skills, guards and tools of this checkout for Claude and Codex, and take out what it replaced.
+"""Install the skills, guards and tools of this checkout for Claude, Codex and Gemini, and take out what it replaced.
 
 Re-running changes nothing. Whatever it replaces or retires moves to the backup folder it prints. It copies instead of linking, so
 Windows needs no extra rights. It starts nothing, and it leaves every setting and hook it does not know alone.
@@ -90,8 +90,9 @@ class Install:
     def run(self):
         # One folder for each account, whatever it is called. A name alone is not enough: Claude writes settings.json into a real one.
         claude = sorted(d.name for d in self.home.glob('.claude*') if d.is_dir() and (d.name == '.claude' or (d/'settings.json').is_file()))
-        if not claude and not (self.home/'.codex').is_dir():
-            raise SystemExit(f'No Claude or Codex folder in {self.home}')
+        others = [name for name in ('.codex', '.gemini') if (self.home/name).is_dir()]
+        if not claude and not others:
+            raise SystemExit(f'No Claude, Codex or Gemini folder in {self.home}')
         for root in ['.agents', *claude]:  # Codex and Gemini read .agents
             for skill in sorted((REPO/'skills').iterdir()):
                 self.copy(skill, self.home/root/'skills'/skill.name)
@@ -118,8 +119,8 @@ class Install:
             else:
                 self.retire(path)
         rules = self.home/'.agents/RULES.md'
-        if rules.is_file() and (self.home/'.codex').is_dir():
-            self.write(self.home/'.codex/AGENTS.md', HEADER + rules.read_text(encoding='utf-8-sig'))
+        for name in others if rules.is_file() else []:
+            self.write(self.home/name/'AGENTS.md', HEADER + rules.read_text(encoding='utf-8-sig'))
         return {'changed': self.changed, 'backup': str(self.backup) if self.saved else None}
 
 
