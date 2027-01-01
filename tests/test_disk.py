@@ -159,6 +159,32 @@ class DiskPrune(unittest.TestCase):
         self.assertFalse(t_old.exists())
         self.assertTrue(t_new.exists())
 
+    def session(self):
+        """What an old agent session leaves in the temp folder: a script somebody wrote, and a Cargo target."""
+        pad = self.root/'temp/claude/0123/uuid/scratchpad'
+        target = pad/'probe-target'
+        (target/'debug').mkdir(parents=True)
+        for file in (pad/'probe.py', target/'CACHEDIR.TAG', target/'.rustc_info.json', target/'debug/a.rlib'):
+            file.write_text('x')
+        old = time.time() - 30 * 86400
+        for path in (*pad.rglob('*'), pad):
+            os.utime(path, (old, old))
+        return pad, target
+
+    def test_an_old_session_loses_its_build_output_and_nothing_else(self):
+        pad, target = self.session()
+        disk.execute(disk.plan([], temp_dir=self.root/'temp'), apply=True)
+        self.assertFalse(target.exists())
+        self.assertEqual((pad/'probe.py').read_text(), 'x')
+
+    def test_a_build_from_this_morning_survives_the_size_cap(self):
+        _, target = self.session()
+        recent = time.time() - 6 * 3600
+        for path in (*target.rglob('*'), target):
+            os.utime(path, (recent, recent))
+        planned = disk.plan([], temp_dir=self.root/'temp', max_gb=0)
+        self.assertEqual(planned['remove'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,6 @@
 """Find and remove rebuildable agent build output. Dry run by default; pass --apply to delete.
 
-  disk.py [ROOT ...] [--temp DIR] [--age-hours 48] [--node-age-days 7] [--max-gb 25]
+  disk.py [ROOT ...] [--temp DIR] [--age-hours 48] [--node-age-days 7] [--max-gb 40]
           [--exclude PATH ...] [--apply] [--auto]
 """
 import argparse
@@ -317,63 +317,22 @@ def find_repo_candidates(repo, excludes):
     return found
 
 
-def _session_has_work(session_dir):
-    """True if a %TEMP%\\claude session dir has dirty/unpushed git repos or non-probe hand-written files."""
-    if session_dir.name.startswith('fswatch-probe-'):
-        return False
-    stack = [(session_dir, 0)]
+def find_temp_candidates(temp_dir, excludes, max_depth=5):
+    """Cargo targets in the temp folder and in what old agent sessions left there. A note or a script beside them is never a candidate."""
+    found = []
+    stack = [(Path(temp_dir), 0)]
     while stack:
         cur, depth = stack.pop()
-        if depth > 4 or is_link(cur):
+        if is_link(cur) or is_excluded(cur, excludes):
             continue
-        if (cur / '.git').exists():
-            st = git(cur, 'status', '--porcelain')
-            unp = git(cur, 'log', '--branches', '--not', '--remotes', '--oneline')
-            if st.returncode != 0 or st.stdout.strip() or unp.returncode != 0 or unp.stdout.strip():
-                return True
+        if depth and (cur / 'CACHEDIR.TAG').is_file() and ((cur / '.rustc_info.json').is_file() or (cur / 'debug').is_dir() or (cur / 'release').is_dir()):
+            found.append((cur, None, 'temp-cargo'))
+            continue
+        # Checkouts are asked through Git. Below the top only the sessions are worth walking.
+        if depth and (cur / '.git').exists() or depth >= max_depth or depth == 1 and not (cur.name == 'claude'):
             continue
         try:
-            with os.scandir(cur) as it:
-                for e in it:
-                    p = Path(e.path)
-                    if e.is_dir(follow_symlinks=False):
-                        if not is_link(p):
-                            stack.append((p, depth + 1))
-                    elif depth == 0:
-                        return True  # stray hand-written file at session root
-        except OSError:
-            return True
-    return False
-
-
-def find_temp_candidates(temp_dir, excludes):
-    """Find standalone Cargo target caches and safe old %TEMP%\\claude session folders."""
-    found = []
-    temp = Path(temp_dir)
-    if not temp.is_dir() or is_link(temp):
-        return found
-    try:
-        entries = list(os.scandir(temp))
-    except OSError:
-        return found
-    for e in entries:
-        if not e.is_dir(follow_symlinks=False):
-            continue
-        p = Path(e.path)
-        if is_link(p) or is_excluded(p, excludes):
-            continue
-        if (p / 'CACHEDIR.TAG').is_file() and ((p / '.rustc_info.json').is_file() or (p / 'debug').is_dir() or (p / 'release').is_dir()):
-            found.append((p, None, 'temp-cargo'))
-    claude = temp / 'claude'
-    if claude.is_dir() and not is_link(claude) and not is_excluded(claude, excludes):
-        try:
-            for e in os.scandir(claude):
-                if not e.is_dir(follow_symlinks=False):
-                    continue
-                p = Path(e.path)
-                if is_link(p) or is_excluded(p, excludes):
-                    continue
-                found.append((p, None, 'temp-claude'))
+            stack += [(Path(e.path), depth + 1) for e in os.scandir(cur) if e.is_dir(follow_symlinks=False)]
         except OSError:
             pass
     return found
@@ -426,7 +385,7 @@ def remove_tree(root):
     return freed, skipped
 
 
-def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=25.0, grace_minutes=60.0, excludes=(), now=None):
+def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=40.0, grace_minutes=720.0, excludes=(), now=None):
     """Evaluate all candidates. Returns dict with 'remove', 'keep', 'total_bytes', 'remove_bytes'."""
     now = time.time() if now is None else now
     base_excludes = [norm(ex) for ex in excludes]
@@ -440,6 +399,8 @@ def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=25.0, g
         raw.extend(find_repo_candidates(repo, base_excludes))
     if temp_dir:
         raw.extend(find_temp_candidates(temp_dir, base_excludes))
+        for repo in find_checkouts([Path(temp_dir) / 'claude'], base_excludes, max_depth=4):
+            raw.extend(find_repo_candidates(repo, base_excludes))
 
     eligible, kept = [], []
     for path, repo, kind in raw:
@@ -454,8 +415,6 @@ def plan(roots, temp_dir=None, age_hours=48.0, node_age_days=7.0, max_gb=25.0, g
             kept.append({**item, 'reason': 'contains installer'})
         elif folder_in_use(path, repo, exes):
             kept.append({**item, 'reason': 'in use'})
-        elif kind == 'temp-claude' and _session_has_work(path):
-            kept.append({**item, 'reason': 'has dirty/unpushed git repo or files'})
         else:
             eligible.append((newest, item))
 
@@ -524,7 +483,7 @@ def run_auto(args):
         roots = args.roots or [str(Path.home() / 'Code')]
         temp_dir = args.temp or tempfile.gettempdir()
         planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours, node_age_days=args.node_age_days,
-                       max_gb=args.max_gb, excludes=args.exclude)
+                       max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude)
         freed, removed = execute(planned, apply=True)
         stamp.write_text(str(int(time.time())), encoding='utf-8')
         log = STATE_DIR / 'disk-prune.log'
@@ -539,8 +498,8 @@ def main(argv=None):
     parser.add_argument('--temp', help='temp directory to also scan (default: system TEMP when no roots are given)')
     parser.add_argument('--age-hours', type=float, default=48.0)
     parser.add_argument('--node-age-days', type=float, default=7.0)
-    parser.add_argument('--max-gb', type=float, default=25.0)
-    parser.add_argument('--grace-minutes', type=float, default=60.0)
+    parser.add_argument('--max-gb', type=float, default=40.0)
+    parser.add_argument('--grace-minutes', type=float, default=720.0)
     parser.add_argument('--exclude', action='append', default=[])
     parser.add_argument('--apply', action='store_true', help='actually delete (default is dry run)')
     parser.add_argument('--auto', action='store_true', help='rate-limited background run for SessionStart')
