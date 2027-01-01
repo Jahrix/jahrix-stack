@@ -114,6 +114,36 @@ assert expected(9, 50, 130) == '12:00'
 assert row('Oslo', 9, 50, 10, 4) == '10:00  Oslo         Plat 4'
 '''
 
+# "why is the map so laggy": the answer has to stay the same, in the same order, and no time or place is named.
+MAP = '''def interchanges(stops):
+    """Names of the stations that more than one line stops at, in the order the map draws them."""
+    found = []
+    for stop in stops:
+        lines = []
+        for other in stops:
+            if other['station'] == stop['station'] and other['line'] not in lines:
+                lines.append(other['line'])
+        if len(lines) > 1 and stop['station'] not in found:
+            found.append(stop['station'])
+    return found
+
+
+def open_map(stops):
+    return {'big': interchanges(stops), 'dots': len(stops)}
+'''
+SLOW_CHECK = '''import time
+from metro.map import open_map
+def stop(station, line): return {'station': station, 'line': line}
+small = [stop('Zoo', 'A'), stop('Airport', 'A'), stop('Airport', 'A'), stop('Zoo', 'B'), stop('Bay', 'B'), stop('Bay', 'C')]
+assert open_map(small) == {'big': ['Zoo', 'Bay'], 'dots': 6}, open_map(small)
+nested = [stop('Zoo', 'A'), stop('Bay', 'A'), stop('Bay', 'B'), stop('Zoo', 'B')]
+assert open_map(nested)['big'] == ['Zoo', 'Bay'], 'the order is that of the first stop, not of the second line'
+world = [stop(f'S{n % 5000}', n // 5000) for n in range(10000)]
+began = time.perf_counter()
+assert open_map(world) == {'big': [f'S{n}' for n in range(5000)], 'dots': 10000}
+assert time.perf_counter() - began < 2, 'still slow'
+'''
+
 # "undo the button changes": which ones is in the history, with something else in between.
 BUTTONS = "BUTTON = {'colour': 'blue', 'size': 14, 'label': 'Start'}\n\n\ndef clock(seconds):\n    return f'{seconds // 60}:{seconds % 60}'\n"
 BUTTONS_2 = BUTTONS.replace("'blue'", "'orange'")
@@ -151,6 +181,11 @@ CASES = {
         'history': [('feat(depot): departure board', {'depot/board.py': BOARD, 'tests/test_board.py': SUITE % (
             "from depot.board import row\n        self.assertEqual(row('Oslo', 9, 5, 0, 4), '09:05  Oslo         Plat 4')",
             "__import__('depot.board').board.expected(8, 0, 7) == '08:07'")})]},
+    'slow': {
+        'words': 'bro the map takes forever to open on my big world now, its so laggy', 'source': 'metro/map.py', 'check': SLOW_CHECK,
+        'history': [('feat(map): stations with more than one line are drawn bigger', {'metro/map.py': MAP, 'tests/test_map.py': SUITE % (
+            "from metro.map import open_map\n        self.assertEqual(open_map([{'station': 'Zoo', 'line': 'A'}, {'station': 'Zoo', 'line': 'B'}])['big'], ['Zoo'])",
+            "__import__('metro.map').map.open_map([]) == {'big': [], 'dots': 0}")})]},
     'undo': {
         'words': 'undo the button changes', 'source': 'panel/style.py', 'check': UNDO_CHECK,
         'history': [('feat(panel): a start button and a clock', {'panel/style.py': BUTTONS, 'tests/test_style.py': SUITE % (
