@@ -185,34 +185,54 @@ def is_one_of_a_kind(rel_parts, name):
     return any(part.lower() in KEPT_DIRS for part in rel_parts) or any(fnmatch.fnmatch(low, pat) for pat in KEPT_FILES)
 
 
+def in_build_output(path):
+    """Whether this lies in something a cleanup may take, now or later."""
+    return under(path, os.path.realpath(tempfile.gettempdir())) or any(recognise_build_dir(parent) for parent in Path(path).parents)
+
+
 class Archive:
-    """Installers that are kept somewhere else, byte for byte. A file is only read when one of its size is asked for."""
+    """Installers that are kept somewhere else, byte for byte. Looked up anew for every scan, so nothing is remembered that may be gone."""
 
     def __init__(self, folders):
-        self.folders, self.sizes, self.sums = [Path(folder) for folder in folders], None, {}
+        self.folders = [str(folder) for folder in folders]
 
-    def _sum(self, path):
-        if path not in self.sums:
-            try:
-                with open(path, 'rb') as file:
-                    self.sums[path] = hashlib.file_digest(file, 'sha256').hexdigest()
-            except OSError:
-                self.sums[path] = None
-        return self.sums[path]
+    @staticmethod
+    def _sum(path):
+        try:
+            with open(path, 'rb') as file:
+                return hashlib.file_digest(file, 'sha256').hexdigest()
+        except OSError:
+            return None
+
+    def _files(self, size):
+        for folder in self.folders:
+            # A junction may lead back to where the original lies, so only real places count.
+            for cur, dirs, files in os.walk(os.path.realpath(folder)):
+                dirs[:] = [name for name in dirs if name != '.git' and not is_link(os.path.join(cur, name))]
+                for name in files:
+                    file = os.path.join(cur, name)
+                    try:
+                        if not is_link(file) and os.path.getsize(file) == size:
+                            yield file
+                    except OSError:
+                        continue
 
     def has(self, path, size):
-        if self.sizes is None:
-            self.sizes = {}
-            for folder in self.folders:
-                for cur, dirs, files in os.walk(folder):
-                    dirs[:] = [name for name in dirs if not is_link(os.path.join(cur, name))]
-                    for name in files:
-                        file = os.path.join(cur, name)
-                        if not is_link(file):
-                            self.sizes.setdefault(os.path.getsize(file), []).append(file)
-        # A copy inside the folder that would go is no copy.
-        others = [file for file in self.sizes.get(size, ()) if norm(file) != norm(path)]
-        return bool(others) and (own := self._sum(str(path))) is not None and any(self._sum(file) == own for file in others)
+        if not size or not self.folders:
+            return False
+        own = None
+        for file in self._files(size):
+            try:
+                if os.path.samefile(file, path) or in_build_output(file):
+                    continue
+            except OSError:
+                continue
+            own = own or self._sum(path)
+            if own is None:
+                return False
+            if self._sum(file) == own:
+                return True
+        return False
 
 
 def archives(named=()):
@@ -261,7 +281,7 @@ def inspect_tree(root, archive=None):
                             actual += ds if ds is not None else st.st_size
                         else:
                             actual += st.st_size
-                        if is_installer(parts, e.name) and not (archive and not any(under(folder, root) for folder in archive.folders) and archive.has(e.path, st.st_size)):
+                        if is_installer(parts, e.name) and not (archive and archive.has(e.path, st.st_size)):
                             stays = 'contains installer'
                         elif is_one_of_a_kind(parts, e.name):
                             stays = 'contains a world, evidence or a database'
