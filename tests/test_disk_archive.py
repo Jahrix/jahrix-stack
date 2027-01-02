@@ -131,3 +131,22 @@ class Archived(test_disk.DiskPrune):
         with mock.patch.object(disk.tempfile, 'gettempdir', return_value=str(repo.parent)):
             self.clean(repo, folder)
         self.assertTrue(target.exists())
+
+    def test_a_leftover_of_a_run_that_was_cut_off_is_looked_at_again(self):
+        repo, target = self.built('cutoff')
+        folder, left = self.archive(repo, b'setup one'), target.with_name(target.name + disk.ASIDE)
+        target.rename(left)
+        (repo / '.gitignore').write_text(f'target/\ntarget{disk.ASIDE}/\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qam', 'ignore'], check=True, capture_output=True)
+        planned = disk.plan([repo], archive=disk.Archive([str(folder)]))
+        self.assertEqual([item['kind'] for item in planned['remove']], ['leftover'])
+        (folder / 'App-1.0-setup.exe').unlink()
+        disk.execute(planned, apply=True)
+        self.assertTrue(left.exists())
+
+    def test_nothing_in_the_temp_folder_that_was_named_is_an_archive(self):
+        repo, target = self.built('named')
+        folder = self.archive(repo, b'setup one')
+        for temps, stays in (([repo.parent], True), ([repo.parent / 'elsewhere'], False)):
+            disk.execute(disk.plan([repo], archive=disk.Archive([str(folder)], temps)), apply=True)
+            self.assertEqual(target.exists(), stays)

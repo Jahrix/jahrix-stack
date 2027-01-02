@@ -185,16 +185,16 @@ def is_one_of_a_kind(rel_parts, name):
     return any(part.lower() in KEPT_DIRS for part in rel_parts) or any(fnmatch.fnmatch(low, pat) for pat in KEPT_FILES)
 
 
-def in_build_output(path):
+def in_build_output(path, temps=()):
     """Whether this lies in something a cleanup may take, now or later."""
-    return under(path, os.path.realpath(tempfile.gettempdir())) or any(recognise_build_dir(parent) for parent in Path(path).parents)
+    return any(under(path, os.path.realpath(temp)) for temp in (tempfile.gettempdir(), *temps)) or any(recognise_build_dir(parent) for parent in Path(path).parents)
 
 
 class Archive:
     """Installers that are kept somewhere else, byte for byte. Looked up anew for every scan, so nothing is remembered that may be gone."""
 
-    def __init__(self, folders):
-        self.folders = [str(folder) for folder in folders]
+    def __init__(self, folders, temps=()):
+        self.folders, self.temps = [str(folder) for folder in folders], [str(temp) for temp in temps]
 
     @staticmethod
     def _sum(path):
@@ -223,7 +223,7 @@ class Archive:
         own = None
         for file in self._files(size):
             try:
-                if os.path.samefile(file, path) or in_build_output(file):
+                if os.path.samefile(file, path) or in_build_output(file, self.temps):
                     continue
             except OSError:
                 continue
@@ -502,9 +502,10 @@ def set_aside(item):
     except OSError:
         return None
     _, _, newest, stays = inspect_tree(aside, item.get('archive'))
-    if aside != path and (stays or newest != item['newest']):
+    if stays or aside != path and newest != item['newest']:
         try:
-            os.rename(aside, path)
+            if aside != path:
+                os.rename(aside, path)
         except OSError:
             pass  # a new build is already there; what is set aside waits for the age limit
         return None
@@ -554,7 +555,7 @@ def run_auto(args):
         roots = args.roots or [str(Path.home() / 'Code')]
         temp_dir = args.temp or tempfile.gettempdir()
         planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours,
-                       max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude, archive=Archive(archives(args.archive)))
+                       max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude, archive=Archive(archives(args.archive), [temp_dir] if temp_dir else ()))
         freed, removed = execute(planned, apply=True)
         stamp.write_text(str(int(time.time())), encoding='utf-8')
         log = STATE_DIR / 'disk-prune.log'
@@ -581,7 +582,7 @@ def main(argv=None):
     roots = args.roots or [str(Path.home() / 'Code')]
     temp_dir = args.temp if args.temp is not None else (None if args.roots else tempfile.gettempdir())
     planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours,
-                   max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude, archive=Archive(archives(args.archive)))
+                   max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude, archive=Archive(archives(args.archive), [temp_dir] if temp_dir else ()))
     execute(planned, apply=args.apply)
     return 0
 
