@@ -11,7 +11,7 @@ The run is done when every ranked item is verified, handed off, or held with a s
 
 ## Before spending anything
 
-- Read the project and user rules. A request for this skill covers the workers it needs, up to three at a time including native swarm workers. It does not cover publishing, merging, deleting, paid usage or launching apps.
+- Read the project and user rules. A request for this skill covers the workers it needs, up to three at a time including native swarm workers. When the user asks for as many as the machine carries, put `"workers": "adaptive"` in the queue: then only the measured memory, processor, graphics, disk and quota set the number. Sample again before each new worker, and start none while a resource is short. It does not cover publishing, merging, deleting, paid usage or launching apps.
 - Read each provider's live quota, every window of it. The lowest window is the real limit. A meter belongs to one account, so confirm which account you are looking at. Unknown means unavailable: ask for a reading or use another route, and never move to API billing or another account.
 - Check who already owns each repository: running threads, dirty worktrees, handoffs and reservations. Work around them.
 - Write HANDOFF.md now, then replace it whenever the state changes.

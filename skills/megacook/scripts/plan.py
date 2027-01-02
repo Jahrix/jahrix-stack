@@ -24,6 +24,7 @@ PRESSURE_RESOURCE = {
     'io': 'disk',
 }
 MAX_AGE = 600
+WORKERS = 3  # without word from the user
 
 
 def number(x):
@@ -125,6 +126,17 @@ def slots(j):
     return count
 
 
+def limit(workers):
+    """How many workers may run at once. 'adaptive' sets no number: memory, processor, graphics, disk and quota decide alone."""
+    if workers is None:
+        return WORKERS
+    if workers == 'adaptive':
+        return math.inf
+    if type(workers) is not int or workers < 1:
+        raise ValueError("workers must be a whole number from 1 or 'adaptive'")
+    return workers
+
+
 def merge(jobs):
     unique = {}
     for j in jobs:
@@ -176,7 +188,7 @@ def account_reason(j, state, now, routes):
     return None
 
 
-def allocate(jobs, state, active, now=None, routes=None):
+def allocate(jobs, state, active, now=None, routes=None, workers=None):
     """free is measured after current load. pending holds allocations not reflected in that sample."""
     now = time.time() if now is None else now
     routes = load_routes() if routes is None else routes
@@ -212,7 +224,7 @@ def allocate(jobs, state, active, now=None, routes=None):
         free[k] = (value - keep) * (0.5 if elevated else 1)
     busy = {key(j) for j in active}
     owned = {co for j in active if (co := norm_checkout(j.get('checkout'))) is not None}
-    capacity = 3 - sum(slots(j) for j in active)
+    capacity = limit(workers) - sum(slots(j) for j in active)
     for j in active:
         if j.get('pending'):
             for k in RESERVE:
@@ -265,7 +277,7 @@ if __name__ == '__main__':
         parser.error('queue needs a jobs list and an active list, which may be empty')
     try:
         routes = load_routes()
-        result = allocate(queue['jobs'], sample, queue['active'], routes=routes)
+        result = allocate(queue['jobs'], sample, queue['active'], routes=routes, workers=queue.get('workers'))
     except ValueError as e:
         parser.error(str(e))
     print(json.dumps(result, indent=2, allow_nan=False))

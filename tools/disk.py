@@ -4,12 +4,16 @@ Only what can't be anything else: a Cargo target with its tag, a Gradle "build" 
 Git has to ignore it. bin, artifacts and node_modules stay: people keep databases, downloads and running servers in them.
 
   disk.py [ROOT ...] [--temp DIR] [--age-hours 48] [--max-gb 40]
-          [--exclude PATH ...] [--apply] [--auto]
+          [--exclude PATH ...] [--archive DIR ...] [--apply] [--auto]
+
+An installer keeps its build output, unless the same bytes lie in an archive folder. Name those with --archive, or one a line in
+~/.config/jahrix-stack/installer-archives.txt.
 """
 import argparse
 import ctypes
 from ctypes import wintypes
 import fnmatch
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -28,6 +32,7 @@ RELEASE_JAR_DIRS = {'libs', 'release', 'dist'}
 # Agents and people put these in build output too, and no build makes them again.
 KEPT_DIRS = {'evidence', 'screenshots', 'recordings', 'captures', 'saves', 'backup', 'backups'}
 KEPT_FILES = ('*.db', '*.sqlite', '*.sqlite3', '*.patch', '*.diff', '*.bundle')
+ARCHIVES_FILE = Path.home() / '.config/jahrix-stack/installer-archives.txt'
 STATE_DIR = Path.home() / '.local/state/jahrix-stack'
 AUTO_INTERVAL_SECONDS = 12 * 3600
 
@@ -180,7 +185,46 @@ def is_one_of_a_kind(rel_parts, name):
     return any(part.lower() in KEPT_DIRS for part in rel_parts) or any(fnmatch.fnmatch(low, pat) for pat in KEPT_FILES)
 
 
-def inspect_tree(root):
+class Archive:
+    """Installers that are kept somewhere else, byte for byte. A file is only read when one of its size is asked for."""
+
+    def __init__(self, folders):
+        self.folders, self.sizes, self.sums = [Path(folder) for folder in folders], None, {}
+
+    def _sum(self, path):
+        if path not in self.sums:
+            try:
+                with open(path, 'rb') as file:
+                    self.sums[path] = hashlib.file_digest(file, 'sha256').hexdigest()
+            except OSError:
+                self.sums[path] = None
+        return self.sums[path]
+
+    def has(self, path, size):
+        if self.sizes is None:
+            self.sizes = {}
+            for folder in self.folders:
+                for cur, dirs, files in os.walk(folder):
+                    dirs[:] = [name for name in dirs if not is_link(os.path.join(cur, name))]
+                    for name in files:
+                        file = os.path.join(cur, name)
+                        if not is_link(file):
+                            self.sizes.setdefault(os.path.getsize(file), []).append(file)
+        # A copy inside the folder that would go is no copy.
+        others = [file for file in self.sizes.get(size, ()) if norm(file) != norm(path)]
+        return bool(others) and (own := self._sum(str(path))) is not None and any(self._sum(file) == own for file in others)
+
+
+def archives(named=()):
+    listed = []
+    try:
+        listed = [line.strip() for line in ARCHIVES_FILE.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    except OSError:
+        pass
+    return [folder for folder in (*named, *listed) if os.path.isdir(folder)]
+
+
+def inspect_tree(root, archive=None):
     """Single-pass scan without following links. Returns (actual_bytes, logical_bytes, newest_mtime, why it has to stay or None)."""
     if is_link(root):
         return 0, 0, time.time(), 'is a link or unreadable'
@@ -217,7 +261,7 @@ def inspect_tree(root):
                             actual += ds if ds is not None else st.st_size
                         else:
                             actual += st.st_size
-                        if is_installer(parts, e.name):
+                        if is_installer(parts, e.name) and not (archive and not any(under(folder, root) for folder in archive.folders) and archive.has(e.path, st.st_size)):
                             stays = 'contains installer'
                         elif is_one_of_a_kind(parts, e.name):
                             stays = 'contains a world, evidence or a database'
@@ -372,7 +416,7 @@ def remove_tree(root):
     return freed, skipped
 
 
-def plan(roots, temp_dir=None, age_hours=48.0, max_gb=40.0, grace_minutes=720.0, excludes=(), now=None):
+def plan(roots, temp_dir=None, age_hours=48.0, max_gb=40.0, grace_minutes=720.0, excludes=(), now=None, archive=None):
     """Evaluate all candidates. Returns dict with 'remove', 'keep', 'total_bytes', 'remove_bytes'."""
     now = time.time() if now is None else now
     base_excludes = [norm(ex) for ex in excludes]
@@ -394,8 +438,8 @@ def plan(roots, temp_dir=None, age_hours=48.0, max_gb=40.0, grace_minutes=720.0,
         if repo is not None and not git_allows_delete(repo, path):
             kept.append({'path': str(path), 'kind': kind, 'bytes': 0, 'reason': 'not ignored or has tracked/dirty files'})
             continue
-        actual, logical, newest, stays = inspect_tree(path)
-        item = {'path': str(path), 'kind': kind, 'bytes': actual, 'logical_bytes': logical, 'age_hours': round((now - newest) / 3600, 1), 'newest': newest}
+        actual, logical, newest, stays = inspect_tree(path, archive)
+        item = {'path': str(path), 'kind': kind, 'bytes': actual, 'logical_bytes': logical, 'age_hours': round((now - newest) / 3600, 1), 'newest': newest, 'archive': archive}
         if stays:
             kept.append({**item, 'reason': stays})
         elif folder_in_use(path, repo, exes):
@@ -437,7 +481,7 @@ def set_aside(item):
             os.rename(path, aside)
     except OSError:
         return None
-    _, _, newest, stays = inspect_tree(aside)
+    _, _, newest, stays = inspect_tree(aside, item.get('archive'))
     if aside != path and (stays or newest != item['newest']):
         try:
             os.rename(aside, path)
@@ -490,7 +534,7 @@ def run_auto(args):
         roots = args.roots or [str(Path.home() / 'Code')]
         temp_dir = args.temp or tempfile.gettempdir()
         planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours,
-                       max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude)
+                       max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude, archive=Archive(archives(args.archive)))
         freed, removed = execute(planned, apply=True)
         stamp.write_text(str(int(time.time())), encoding='utf-8')
         log = STATE_DIR / 'disk-prune.log'
@@ -508,6 +552,7 @@ def main(argv=None):
     parser.add_argument('--max-gb', type=float, default=40.0)
     parser.add_argument('--grace-minutes', type=float, default=720.0)
     parser.add_argument('--exclude', action='append', default=[])
+    parser.add_argument('--archive', action='append', default=[], help='folder with copies of installers that are kept')
     parser.add_argument('--apply', action='store_true', help='actually delete (default is dry run)')
     parser.add_argument('--auto', action='store_true', help='rate-limited background run for SessionStart')
     args = parser.parse_args(argv)
@@ -516,7 +561,7 @@ def main(argv=None):
     roots = args.roots or [str(Path.home() / 'Code')]
     temp_dir = args.temp if args.temp is not None else (None if args.roots else tempfile.gettempdir())
     planned = plan(roots, temp_dir=temp_dir, age_hours=args.age_hours,
-                   max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude)
+                   max_gb=args.max_gb, grace_minutes=args.grace_minutes, excludes=args.exclude, archive=Archive(archives(args.archive)))
     execute(planned, apply=args.apply)
     return 0
 
